@@ -7,6 +7,7 @@ import CoreWLAN
 /// Immutable inputs used to decide whether a due break may offer exercise and
 /// to snapshot the prescription for an active session.
 struct ExerciseConfiguration: Equatable {
+    static let defaultIsEnabled = true
     static let defaultAllowedSSIDs = ["EXAMPLEWIFI"]
     static let defaultDailyQuota = 4
     static let defaultTargetBPM = 100
@@ -23,7 +24,7 @@ struct ExerciseConfiguration: Equatable {
     var qualifyingDuration: TimeInterval
 
     init(
-        isEnabled: Bool = false,
+        isEnabled: Bool = defaultIsEnabled,
         allowedSSIDs: [String] = defaultAllowedSSIDs,
         dailyQuota: Int = defaultDailyQuota,
         targetBPM: Int = defaultTargetBPM,

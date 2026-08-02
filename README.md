@@ -15,7 +15,7 @@ A menu bar break reminder for macOS. Nudges you to take a break after an hour of
 - **Focus timers** — start short or long focused work timers via the menu bar or Cmd+Option+T; a focus timer can bring a break forward but never push it back
 - **Screen lock detection** — the timer resets automatically after the screen has been locked for a few minutes
 - **Configurable timings** — adjust session length, warnings, snoozes, wrap-up time, media deferral, sounds, and focus timer presets from Settings
-- **Experimental WHOOP exercise breaks** — on selected home Wi-Fi networks, use live WHOOP heart rate to complete a short cumulative exercise bout instead of the normal break; off by default
+- **Experimental WHOOP exercise breaks** — on selected home Wi-Fi networks, use live WHOOP heart rate to complete a short cumulative exercise bout instead of the normal break; enabled by default
 - **Hard to dodge** — break state survives quitting, killing, and relaunching the app; there is no Quit menu item. Pausing (up to 3 hours) and any settings change that weakens enforcement require typing a sequence of random words accurately first
 
 ## Install
@@ -57,7 +57,7 @@ The app resets its timer once your screen has been locked for a few minutes, so 
 ### Experimental WHOOP setup
 
 1. Enable **HR Broadcast** in the WHOOP app and keep wearing the band.
-2. Open So Break Settings, enable **Offer exercise breaks at home**, and leave `EXAMPLEWIFI` in the allowed-network field.
+2. Open So Break Settings, confirm **Offer exercise breaks at home** is enabled, and leave `EXAMPLEWIFI` in the allowed-network field.
 3. Select **Check setup** and allow Bluetooth and Location access. Location is required by macOS to read the current connected Wi-Fi name.
 4. Wait for the current network and live BPM to appear, then save the settings.
 

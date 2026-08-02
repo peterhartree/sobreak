@@ -117,7 +117,7 @@ final class AppSettings: ObservableObject {
         lockResetMinutes = Self.double(defaults, Keys.lockResetMinutes, Config.lockResetThreshold / 60, Self.lockResetRange)
         firstSnoozeConfirmationSeconds = Self.double(defaults, Keys.firstSnoozeConfirmationSeconds, Config.firstSnoozeConfirmationDelay, 0...30)
         repeatedSnoozeConfirmationSeconds = Self.double(defaults, Keys.repeatedSnoozeConfirmationSeconds, Config.repeatedSnoozeConfirmationDelay, 0...30)
-        exerciseEnabled = Self.bool(defaults, Keys.exerciseEnabled, false)
+        exerciseEnabled = Self.bool(defaults, Keys.exerciseEnabled, ExerciseConfiguration.defaultIsEnabled)
         exerciseAllowedSSIDs = Self.stringArray(defaults, Keys.exerciseAllowedSSIDs, ExerciseConfiguration.defaultAllowedSSIDs)
         exerciseDailyQuota = Self.int(defaults, Keys.exerciseDailyQuota, ExerciseConfiguration.defaultDailyQuota, ExerciseConfiguration.dailyQuotaRange)
         exerciseTargetBPM = Self.int(defaults, Keys.exerciseTargetBPM, ExerciseConfiguration.defaultTargetBPM, ExerciseConfiguration.targetBPMRange)
@@ -165,7 +165,7 @@ final class AppSettings: ObservableObject {
         lockResetMinutes = Config.lockResetThreshold / 60
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
-        exerciseEnabled = false
+        exerciseEnabled = ExerciseConfiguration.defaultIsEnabled
         exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
@@ -468,7 +468,7 @@ struct SettingsSnapshot: Equatable {
         lockResetMinutes = Config.lockResetThreshold / 60
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
-        exerciseEnabled = false
+        exerciseEnabled = ExerciseConfiguration.defaultIsEnabled
         exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
