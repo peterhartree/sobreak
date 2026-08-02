@@ -413,10 +413,18 @@ struct ExerciseSessionStateMachine {
         state = .exercising(bpm: bpm, qualifyingDuration: progress?.qualifyingDuration ?? 0)
     }
 
-    mutating func sensorFailed(_ failure: WhoopFailure, generation eventGeneration: Int) -> ExerciseSessionEffect {
+    mutating func sensorFailed(
+        _ failure: WhoopFailure,
+        generation eventGeneration: Int,
+        showFailureForPreflight: Bool = false
+    ) -> ExerciseSessionEffect {
         guard eventGeneration == generation else { return .none }
         switch state {
         case .preflighting, .ready:
+            if showFailureForPreflight {
+                state = .failed(failure: failure, qualifyingDuration: 0)
+                return .showFailure
+            }
             invalidate(clearAlertIdentity: false)
             return .preflightUnavailable
         case .exercising, .reconnecting:

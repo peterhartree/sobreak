@@ -519,6 +519,17 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     assertTrue(whoopSource.contains("case streamStale"), "A stalled active stream should enter bounded reconnect")
 }
 
+test("Exercise UI stays optional, non-blocking and dismissible") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("showStartExercise: Bool = false"), "Ordinary alerts should hide exercise by default")
+    assertTrue(source.contains("Exercise bout \\(boutNumber) of \\(configuration.dailyQuota) · WHOOP ready"), "A ready offer should show truthful quota and sensor status")
+    assertTrue(source.contains("styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel]"), "The live panel should be closable without blocking other apps")
+    assertTrue(source.contains("Button(\"End session\")"), "Active and reconnecting sessions should expose an end action")
+    assertTrue(source.contains("Button(\"Take normal break\")"), "Sensor failure should retain the ordinary break path")
+    assertTrue(source.contains("TextField(\"Allowed Wi-Fi networks\""), "Settings should expose the editable allow-list")
+    assertTrue(source.contains("--show-exercise-preview"), "Debug builds should expose a deterministic exercise preview")
+}
+
 // MARK: - Results
 
 print("")
