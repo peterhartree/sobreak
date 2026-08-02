@@ -236,7 +236,7 @@ struct SettingsBehaviorTestRunner {
         let settings = AppSettings(defaults: isolatedDefaults())
         try expectEqual(settings.exerciseEnabled, true, "Exercise is on by default")
         try expectEqual(settings.exerciseAllowedSSIDs, ["EXAMPLEWIFI"], "Home allow-list default")
-        try expectEqual(settings.exerciseDailyQuota, 4, "Daily quota default")
+        try expectEqual(settings.exerciseDailyQuota, 3, "Daily quota default")
         try expectEqual(settings.exerciseTargetBPM, 100, "Target BPM default")
         try expectEqual(settings.exerciseQualifyingSeconds, 60, "Qualifying duration default")
 
@@ -249,7 +249,7 @@ struct SettingsBehaviorTestRunner {
 
         try expectEqual(settings.exerciseEnabled, true, "Reset enables exercise")
         try expectEqual(settings.exerciseAllowedSSIDs, ["EXAMPLEWIFI"], "Reset restores allow-list")
-        try expectEqual(settings.exerciseDailyQuota, 4, "Reset restores quota")
+        try expectEqual(settings.exerciseDailyQuota, 3, "Reset restores quota")
         try expectEqual(settings.exerciseTargetBPM, 100, "Reset restores target")
         try expectEqual(settings.exerciseQualifyingSeconds, 60, "Reset restores duration")
     }

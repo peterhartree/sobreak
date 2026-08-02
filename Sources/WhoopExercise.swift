@@ -9,7 +9,7 @@ import CoreWLAN
 struct ExerciseConfiguration: Equatable {
     static let defaultIsEnabled = true
     static let defaultAllowedSSIDs = ["EXAMPLEWIFI"]
-    static let defaultDailyQuota = 4
+    static let defaultDailyQuota = 3
     static let defaultTargetBPM = 100
     static let defaultQualifyingSeconds = 60
 

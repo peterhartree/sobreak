@@ -530,6 +530,22 @@ test("Exercise UI stays optional, non-blocking and dismissible") {
     assertTrue(source.contains("--show-exercise-preview"), "Debug builds should expose a deterministic exercise preview")
 }
 
+test("Exercise breaks can be started manually from the menu") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("NSMenuItem(title: \"Start Exercise Break\""), "The menu should expose a manual exercise action")
+    assertTrue(source.contains("#selector(startExerciseBreakFromMenu)"), "The manual exercise item should invoke the exercise flow")
+    assertTrue(source.contains("@objc private func startExerciseBreakFromMenu()"), "The controller should own the manual exercise entry point")
+    assertTrue(source.contains("manualExerciseRequestPending"), "Manual preflight should be tracked independently from a due alert")
+}
+
+test("Exercise panel is large and legible at a distance") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("NSSize(width: 560, height: 420)"), "The exercise panel should be materially larger")
+    assertTrue(source.contains("Capsule().fill(Palette.suiPurple)"), "Exercise progress should have an explicit coloured fill")
+    assertTrue(source.contains("Button(\"End session\")"), "The active panel should keep its explicit end action")
+    assertTrue(source.contains(".buttonStyle(.bordered)"), "End session should use a standard button affordance")
+}
+
 // MARK: - Results
 
 print("")

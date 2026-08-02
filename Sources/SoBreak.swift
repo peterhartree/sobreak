@@ -1369,7 +1369,7 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
 
     private func createPanelIfNeeded() {
         guard panel == nil else { return }
-        let size = NSSize(width: 360, height: 300)
+        let size = NSSize(width: 560, height: 420)
         let view = ExercisePanelView(controller: self)
             .frame(width: size.width, height: size.height)
         let panel = NSPanel(
@@ -1404,26 +1404,26 @@ struct ExercisePanelView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .center, spacing: 22) {
                 if let doge = DogeImage.focused2Flex.nsImage {
                     Image(nsImage: doge)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 66, height: 66)
+                        .frame(width: 96, height: 96)
                         .accessibilityHidden(true)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(kicker)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundColor(Palette.suiPurple)
                     Text(title)
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .foregroundColor(Palette.suiInk)
                     Text(subtitle)
-                        .font(.system(size: 12, weight: .regular, design: .rounded))
+                        .font(.system(size: 16, weight: .regular, design: .rounded))
                         .foregroundColor(Palette.suiGray)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1434,35 +1434,49 @@ struct ExercisePanelView: View {
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("♥")
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .foregroundColor(Palette.suiPink)
                     Text("\(controller.bpm)")
-                        .font(.system(size: 34, weight: .medium, design: .rounded))
+                        .font(.system(size: 72, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text("BPM")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
                         .foregroundColor(Palette.suiGray)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Heart rate \(controller.bpm) beats per minute")
 
-                ProgressView(value: progress)
-                    .tint(Palette.suiPurple)
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Palette.suiGray.opacity(0.22))
+                        Capsule().fill(Palette.suiPurple)
+                            .frame(width: geometry.size.width * progress)
+                    }
+                }
+                    .frame(height: 18)
                     .accessibilityLabel("Qualifying exercise progress")
                     .accessibilityValue("\(Int(controller.qualifyingDuration.rounded(.down))) of \(Int(controller.requiredDuration)) seconds")
 
                 HStack {
-                    Text("\(Int(controller.qualifyingDuration.rounded(.down))) / \(Int(controller.requiredDuration)) qualifying seconds")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                    Text("\(Int(controller.qualifyingDuration.rounded(.down))) of \(Int(controller.requiredDuration)) qualifying seconds")
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
                         .foregroundColor(Palette.suiGray)
                     Spacer()
-                    Button("End session") { controller.onEnd?() }
-                        .buttonStyle(.plain)
+                    Text("\(Int(max(0, controller.requiredDuration - controller.qualifyingDuration).rounded(.up))) seconds to go")
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
                         .foregroundColor(Palette.suiGray)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("End session") { controller.onEnd?() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                         .accessibilityHint("Returns to the normal break reminder without exercise credit")
                 }
             }
         }
-        .padding(18)
+        .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Palette.suiPaper)
     }
@@ -1470,7 +1484,7 @@ struct ExercisePanelView: View {
     private var kicker: String {
         switch controller.mode {
         case .active:
-            return isAboveTarget ? "Exercise break · above target" : "Exercise break · bout \(controller.boutNumber) of \(controller.dailyQuota)"
+            return "Bout \(controller.boutNumber) of \(controller.dailyQuota)"
         case .reconnecting:
             return "Exercise break · reconnecting"
         case .failed:
@@ -2158,6 +2172,8 @@ class SoBreakController: NSObject {
     private var exerciseTimeoutTimer: Timer?
     private var activeExerciseConfiguration: ExerciseConfiguration?
     private var retryShouldResumeExercise = false
+    private var manualExerciseRequestPending = false
+    private var manualExerciseSession = false
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
     private var suppressOrdinaryUnlockUntil: Date?
@@ -2354,6 +2370,13 @@ class SoBreakController: NSObject {
         settingsItem.keyEquivalentModifierMask = [.command]
         settingsItem.target = self
         menu.addItem(settingsItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let exerciseBreakItem = NSMenuItem(title: "Start Exercise Break", action: #selector(startExerciseBreakFromMenu), keyEquivalent: "")
+        exerciseBreakItem.target = self
+        exerciseBreakItem.tag = 203
+        menu.addItem(exerciseBreakItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -2949,6 +2972,37 @@ class SoBreakController: NSObject {
 
     // MARK: - Exercise Break Lifecycle
 
+    @objc private func startExerciseBreakFromMenu() {
+        guard phase == .working, !manualExerciseRequestPending else { return }
+
+        let configuration = settings.exerciseConfiguration
+        guard configuration.isEnabled else {
+            showConfirmationToast("Exercise breaks are disabled in Settings")
+            return
+        }
+        guard exerciseLedger.completedCount < configuration.dailyQuota else {
+            showConfirmationToast("Exercise goal complete · \(configuration.dailyQuota) of \(configuration.dailyQuota) today")
+            return
+        }
+        let currentSSID = homeNetworkService.refreshWithoutPrompt()
+        guard let currentSSID, configuration.allowedSSIDs.contains(currentSSID) else {
+            showConfirmationToast("Exercise breaks are available only on an allowed Wi-Fi network")
+            return
+        }
+        guard whoopHeartRateClient.hasBinding else {
+            showConfirmationToast("Set up WHOOP in Settings first")
+            return
+        }
+
+        let generation = exerciseSession.beginPreflight(alertID: UUID(), snoozeCount: 0)
+        exerciseSessionGeneration = generation
+        activeExerciseConfiguration = configuration
+        manualExerciseRequestPending = true
+        updatePomodoroMenuItems()
+        showConfirmationToast("Connecting to WHOOP…")
+        whoopHeartRateClient.startPreflight()
+    }
+
     private func startExercisePreflightIfEligible(for snapshot: DueAlertSnapshot) {
         let configuration = settings.exerciseConfiguration
         let currentSSID = homeNetworkService.refreshWithoutPrompt()
@@ -2989,7 +3043,16 @@ class SoBreakController: NSObject {
         switch state {
         case .ready(let bpm):
             exerciseSession.sensorReady(bpm: bpm, generation: generation)
-            if retryShouldResumeExercise, let configuration = activeExerciseConfiguration {
+            if manualExerciseRequestPending, let configuration = activeExerciseConfiguration {
+                manualExerciseRequestPending = false
+                if activateExercise(configuration: configuration, generation: generation) {
+                    manualExerciseSession = true
+                } else {
+                    cancelExerciseOpportunity(reason: .ended)
+                    showConfirmationToast("Exercise break is no longer available here")
+                }
+                updatePomodoroMenuItems()
+            } else if retryShouldResumeExercise, let configuration = activeExerciseConfiguration {
                 retryShouldResumeExercise = false
                 _ = exerciseSession.startExercise(
                     targetBPM: configuration.targetBPM,
@@ -3032,7 +3095,14 @@ class SoBreakController: NSObject {
                 generation: generation,
                 showFailureForPreflight: phase == .exercising
             )
-            if effect == .preflightUnavailable {
+            if manualExerciseRequestPending {
+                manualExerciseRequestPending = false
+                exerciseSessionGeneration = nil
+                activeExerciseConfiguration = nil
+                retryShouldResumeExercise = false
+                updatePomodoroMenuItems()
+                showConfirmationToast("WHOOP unavailable · \(failure.description)")
+            } else if effect == .preflightUnavailable {
                 exerciseSessionGeneration = nil
                 resetExerciseAlertPresentation()
             } else if effect == .showFailure {
@@ -3055,6 +3125,15 @@ class SoBreakController: NSObject {
               exerciseSession.alertID == snapshot.id else { return }
 
         let configuration = settings.exerciseConfiguration
+        guard activateExercise(configuration: configuration, generation: generation) else {
+            cancelExerciseOpportunity(reason: .ended)
+            presentDueAlert(snapshot, playSound: false, startPreflight: false)
+            return
+        }
+    }
+
+    @discardableResult
+    private func activateExercise(configuration: ExerciseConfiguration, generation: Int) -> Bool {
         let currentSSID = homeNetworkService.refreshWithoutPrompt()
         let remainsEligible = ExerciseEligibility.isEligible(
             configuration: configuration,
@@ -3066,11 +3145,7 @@ class SoBreakController: NSObject {
             requiredDuration: configuration.qualifyingDuration,
             networkIsStillEligible: remainsEligible,
             generation: generation
-        ) else {
-            cancelExerciseOpportunity(reason: .ended)
-            presentDueAlert(snapshot, playSound: false, startPreflight: false)
-            return
-        }
+        ) else { return false }
 
         activeExerciseConfiguration = configuration
         retryShouldResumeExercise = false
@@ -3091,6 +3166,7 @@ class SoBreakController: NSObject {
         }
         updateMenuBarDisplay()
         persistState()
+        return true
     }
 
     private func configureExercisePanel(configuration: ExerciseConfiguration, bpm: Int) {
@@ -3111,11 +3187,11 @@ class SoBreakController: NSObject {
 
     private func retryExerciseAfterFailure() {
         guard phase == .exercising,
-              let snapshot = dueAlertSnapshot,
+              let alertID = dueAlertSnapshot?.id ?? exerciseSession.alertID,
               activeExerciseConfiguration != nil else { return }
         let generation = exerciseSession.beginPreflight(
-            alertID: snapshot.id,
-            snoozeCount: snapshot.snoozeCount
+            alertID: alertID,
+            snoozeCount: dueAlertSnapshot?.snoozeCount ?? 0
         )
         exerciseSessionGeneration = generation
         retryShouldResumeExercise = true
@@ -3126,14 +3202,24 @@ class SoBreakController: NSObject {
 
     private func takeNormalBreakFromExercise() {
         cancelExerciseOpportunity(reason: .normalBreak)
+        manualExerciseSession = false
         dueAlertSnapshot = nil
         takeBreak()
     }
 
     private func endExerciseSession(reason: ExerciseSessionTerminalReason) {
+        let wasManual = manualExerciseSession
         let effect = exerciseSession.terminate(reason)
         stopExerciseTransport()
         clearExercisePanelState()
+
+        if wasManual {
+            manualExerciseSession = false
+            phase = .working
+            updateMenuBarDisplay()
+            persistState()
+            return
+        }
 
         guard effect == .restoreDueAlert, let snapshot = dueAlertSnapshot else { return }
         presentDueAlert(snapshot, playSound: false, startPreflight: false)
@@ -3145,6 +3231,9 @@ class SoBreakController: NSObject {
         stopExerciseTransport()
         clearExercisePanelState()
         resetExerciseAlertPresentation()
+        manualExerciseRequestPending = false
+        manualExerciseSession = false
+        updatePomodoroMenuItems()
     }
 
     private func stopExerciseTransport() {
@@ -3187,6 +3276,7 @@ class SoBreakController: NSObject {
         }
 
         exerciseSession.finishSuccess()
+        manualExerciseSession = false
         stopExerciseTransport()
         clearExercisePanelState()
         dueAlertSnapshot = nil
@@ -3232,9 +3322,17 @@ class SoBreakController: NSObject {
     }
 
     private func suspendExerciseForSleepIfNeeded() {
-        guard !restoreExerciseAlertAfterWake,
-              phase == .exercising,
-              dueAlertSnapshot != nil else { return }
+        guard !restoreExerciseAlertAfterWake, phase == .exercising else { return }
+        if manualExerciseSession {
+            endExerciseSession(reason: .sleep)
+            lockedAt = Date()
+            cancelAllTimers()
+            phase = .idle
+            updateMenuBarDisplay()
+            persistState()
+            return
+        }
+        guard dueAlertSnapshot != nil else { return }
         _ = exerciseSession.terminate(.sleep)
         stopExerciseTransport()
         clearExercisePanelState()
@@ -3707,7 +3805,7 @@ class SoBreakController: NSObject {
         overlayController.dismiss()
         exercisePanelController.targetBPM = 100
         exercisePanelController.requiredDuration = 60
-        exercisePanelController.dailyQuota = 4
+        exercisePanelController.dailyQuota = ExerciseConfiguration.defaultDailyQuota
         exercisePanelController.boutNumber = 2
         exercisePanelController.bpm = bpm
         exercisePanelController.qualifyingDuration = qualifyingDuration
@@ -3831,6 +3929,8 @@ class SoBreakController: NSObject {
         let canStart = phase == .working
         menu.item(withTag: 200)?.title = "Start \(settings.shortPomodoroMinutesInt) min timer"
         menu.item(withTag: 201)?.title = "Start \(settings.longPomodoroMinutesInt) min timer"
+        menu.item(withTag: 203)?.title = manualExerciseRequestPending ? "Connecting to WHOOP…" : "Start Exercise Break"
+        menu.item(withTag: 203)?.isEnabled = phase == .working && settings.exerciseEnabled && !manualExerciseRequestPending
         menu.item(withTag: 200)?.isHidden = hasCustom || !canStart
         menu.item(withTag: 201)?.isHidden = hasCustom || !canStart
         menu.item(withTag: 202)?.isHidden = !hasCustom // "Cancel timer"
