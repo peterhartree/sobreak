@@ -15,6 +15,7 @@ A menu bar break reminder for macOS. Nudges you to take a break after an hour of
 - **Focus timers** — start short or long focused work timers via the menu bar or Cmd+Option+T; a focus timer can bring a break forward but never push it back
 - **Screen lock detection** — the timer resets automatically after the screen has been locked for a few minutes
 - **Configurable timings** — adjust session length, warnings, snoozes, wrap-up time, media deferral, sounds, and focus timer presets from Settings
+- **Experimental WHOOP exercise breaks** — on selected home Wi-Fi networks, use live WHOOP heart rate to complete a short cumulative exercise bout instead of the normal break; off by default
 - **Hard to dodge** — break state survives quitting, killing, and relaunching the app; there is no Quit menu item. Pausing (up to 3 hours) and any settings change that weakens enforcement require typing a sequence of random words accurately first
 
 ## Install
@@ -53,10 +54,23 @@ So Break lives in your menu bar. The icon changes to show your current state:
 
 The app resets its timer once your screen has been locked for a few minutes, so taking a break is as simple as locking up and walking away.
 
+### Experimental WHOOP setup
+
+1. Enable **HR Broadcast** in the WHOOP app and keep wearing the band.
+2. Open So Break Settings, enable **Offer exercise breaks at home**, and leave `EXAMPLEWIFI` in the allowed-network field.
+3. Select **Check setup** and allow Bluetooth and Location access. Location is required by macOS to read the current connected Wi-Fi name.
+4. Wait for the current network and live BPM to appear, then save the settings.
+
+Eligible break alerts offer exercise only after a live sample arrives. The default bout is 60 cumulative seconds at or above 100 BPM, up to four times per local day. Ending, closing or timing out returns to the same normal break without credit.
+
+HR Broadcast uses additional radio activity and may reduce WHOOP battery life. So Break limits its connection to eligible alert checks and active exercise sessions, and disconnects afterwards.
+
+So Break stores the configured network allow-list, the bound Bluetooth identifier and the daily completed-bout count. It does not store heart-rate history, the observed current Wi-Fi name or nearby networks.
+
 ## Development
 
 - `./build.sh` — release build; `./build.sh --debug` — 5-second work timer and short caps for testing (Cmd+Option+D debug preview exists in debug builds only)
-- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit Sources/SoBreak.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
+- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation Sources/WhoopExercise.swift Sources/SoBreak.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
 
 ## Note
 
@@ -65,6 +79,8 @@ The app is not codesigned or notarised. On first launch, right-click the app and
 ```bash
 xattr -cr /Applications/SoBreak.app
 ```
+
+Development rebuilds may also cause macOS to ask for Bluetooth or Location permission again.
 
 ## Licence
 
