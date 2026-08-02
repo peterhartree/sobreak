@@ -87,7 +87,14 @@ final class ExerciseDailyLedger {
 
     static let localDayKey = keyPrefix + "exercise.ledger.localDay"
     static let completedCountKey = keyPrefix + "exercise.ledger.completedCount"
+    static let recordKey = keyPrefix + "exercise.ledger.record"
     static let maximumCompletedCount = 10_000
+
+    private struct Record: Codable, Equatable {
+        var localDay: String
+        var completedCount: Int
+        var lastAppliedBoutID: UUID?
+    }
 
     private let defaults: UserDefaults
     private let calendar: Calendar
@@ -110,31 +117,116 @@ final class ExerciseDailyLedger {
     @discardableResult
     func recordCompletedBout(at completionDate: Date? = nil) -> Int {
         let date = completionDate ?? now()
-        let current = count(on: date)
-        let updated = min(current + 1, Self.maximumCompletedCount)
-        defaults.set(updated, forKey: Self.completedCountKey)
-        return updated
+        return ensureCompletedBout(
+            id: UUID(),
+            completionDay: Self.localDayIdentifier(for: date, calendar: calendar)
+        )
+    }
+
+    /// Idempotently applies a completion journal entry. The day, count and
+    /// applied bout identifier are encoded in one defaults value so a crash
+    /// cannot leave a count without its deduplication marker.
+    @discardableResult
+    func ensureCompletedBout(id: UUID, completionDay: String) -> Int {
+        var record = loadRecord(for: completionDay)
+        guard record.lastAppliedBoutID != id else { return record.completedCount }
+        record.completedCount = min(record.completedCount + 1, Self.maximumCompletedCount)
+        record.lastAppliedBoutID = id
+        save(record)
+        return record.completedCount
+    }
+
+    func hasAppliedBout(id: UUID, completionDay: String) -> Bool {
+        loadRecord(for: completionDay).lastAppliedBoutID == id
     }
 
     private func count(on date: Date) -> Int {
         let localDay = Self.localDayIdentifier(for: date, calendar: calendar)
-        guard defaults.string(forKey: Self.localDayKey) == localDay else {
-            defaults.set(localDay, forKey: Self.localDayKey)
-            defaults.set(0, forKey: Self.completedCountKey)
-            return 0
-        }
-
-        let rawCount = defaults.object(forKey: Self.completedCountKey) as? NSNumber
-        let count = min(max(rawCount?.intValue ?? 0, 0), Self.maximumCompletedCount)
-        if rawCount?.intValue != count {
-            defaults.set(count, forKey: Self.completedCountKey)
-        }
-        return count
+        return loadRecord(for: localDay).completedCount
     }
 
-    private static func localDayIdentifier(for date: Date, calendar: Calendar) -> String {
+    private func loadRecord(for localDay: String) -> Record {
+        if let data = defaults.data(forKey: Self.recordKey),
+           var record = try? JSONDecoder().decode(Record.self, from: data) {
+            guard record.localDay == localDay else {
+                let fresh = Record(localDay: localDay, completedCount: 0, lastAppliedBoutID: nil)
+                save(fresh)
+                return fresh
+            }
+            let clamped = min(max(record.completedCount, 0), Self.maximumCompletedCount)
+            if clamped != record.completedCount {
+                record.completedCount = clamped
+                save(record)
+            }
+            return record
+        }
+
+        // One-time migration from the original two-key ledger.
+        let legacyDay = defaults.string(forKey: Self.localDayKey)
+        let legacyCount = (defaults.object(forKey: Self.completedCountKey) as? NSNumber)?.intValue ?? 0
+        let migrated = Record(
+            localDay: localDay,
+            completedCount: legacyDay == localDay
+                ? min(max(legacyCount, 0), Self.maximumCompletedCount)
+                : 0,
+            lastAppliedBoutID: nil
+        )
+        save(migrated)
+        return migrated
+    }
+
+    private func save(_ record: Record) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        defaults.set(data, forKey: Self.recordKey)
+        defaults.removeObject(forKey: Self.localDayKey)
+        defaults.removeObject(forKey: Self.completedCountKey)
+    }
+
+    static func localDayIdentifier(for date: Date, calendar: Calendar) -> String {
         let components = calendar.dateComponents([.era, .year, .month, .day], from: date)
         return "\(calendar.identifier)-\(components.era ?? 0)-\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)"
+    }
+}
+
+struct ExerciseCompletionJournalEntry: Codable, Equatable {
+    let boutID: UUID
+    let completionDate: Date
+    let completionDay: String
+    let freshWorkTimestamp: Date
+}
+
+/// A transient write-ahead journal spanning the exercise ledger and the
+/// existing work-cycle store. It contains no heart-rate samples.
+final class ExerciseCompletionJournalStore {
+    #if DEBUG
+    private static let key = "debug.exercise.completionJournal"
+    #else
+    private static let key = "exercise.completionJournal"
+    #endif
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> ExerciseCompletionJournalEntry? {
+        guard let data = defaults.data(forKey: Self.key) else { return nil }
+        guard let entry = try? JSONDecoder().decode(ExerciseCompletionJournalEntry.self, from: data) else {
+            defaults.removeObject(forKey: Self.key)
+            return nil
+        }
+        return entry
+    }
+
+    func save(_ entry: ExerciseCompletionJournalEntry) {
+        guard let data = try? JSONEncoder().encode(entry) else { return }
+        defaults.set(data, forKey: Self.key)
+    }
+
+    func clear(matching boutID: UUID) {
+        guard load()?.boutID == boutID else { return }
+        defaults.removeObject(forKey: Self.key)
     }
 }
 
@@ -201,6 +293,160 @@ struct ExerciseProgressAccumulator {
             isComplete: isComplete,
             didComplete: didComplete
         )
+    }
+}
+
+enum ExerciseSessionState: Equatable {
+    case idle
+    case preflighting
+    case ready(bpm: Int)
+    case exercising(bpm: Int, qualifyingDuration: TimeInterval)
+    case reconnecting(attempt: Int, qualifyingDuration: TimeInterval)
+    case failed(failure: WhoopFailure, qualifyingDuration: TimeInterval)
+    case completed(boutID: UUID)
+}
+
+enum ExerciseSessionEffect: Equatable {
+    case none
+    case progress(ExerciseProgressUpdate)
+    case completed(UUID)
+    case preflightUnavailable
+    case showFailure
+    case restoreDueAlert
+    case leaveDueFlow
+}
+
+enum ExerciseSessionTerminalReason: Equatable {
+    case ended
+    case closed
+    case timedOut
+    case sleep
+    case permissionRevoked
+    case featureDisabled
+    case sensorFailed
+    case snoozed
+    case normalBreak
+
+    var effect: ExerciseSessionEffect {
+        switch self {
+        case .snoozed, .normalBreak: return .leaveDueFlow
+        default: return .restoreDueAlert
+        }
+    }
+}
+
+/// Pure session coordinator. It owns only in-memory progress and alert
+/// identity; platform resources and presentation remain in the app layer.
+struct ExerciseSessionStateMachine {
+    private(set) var generation = 0
+    private(set) var state: ExerciseSessionState = .idle
+    private(set) var alertID: UUID?
+    private(set) var originalSnoozeCount = 0
+    private var progress: ExerciseProgressAccumulator?
+
+    @discardableResult
+    mutating func beginPreflight(alertID: UUID, snoozeCount: Int) -> Int {
+        generation &+= 1
+        self.alertID = alertID
+        originalSnoozeCount = snoozeCount
+        progress = nil
+        state = .preflighting
+        return generation
+    }
+
+    mutating func sensorReady(bpm: Int, generation eventGeneration: Int) {
+        guard eventGeneration == generation, bpm > 0 else { return }
+        switch state {
+        case .preflighting, .ready:
+            break
+        default:
+            return
+        }
+        state = .ready(bpm: bpm)
+    }
+
+    @discardableResult
+    mutating func startExercise(
+        targetBPM: Int,
+        requiredDuration: TimeInterval,
+        networkIsStillEligible: Bool,
+        generation eventGeneration: Int
+    ) -> Bool {
+        guard eventGeneration == generation,
+              networkIsStillEligible,
+              case .ready(let bpm) = state else { return false }
+        progress = ExerciseProgressAccumulator(targetBPM: targetBPM, requiredDuration: requiredDuration)
+        state = .exercising(bpm: bpm, qualifyingDuration: 0)
+        return true
+    }
+
+    mutating func record(bpm: Int, at monotonicTime: TimeInterval, generation eventGeneration: Int) -> ExerciseSessionEffect {
+        guard eventGeneration == generation,
+              case .exercising = state,
+              var accumulator = progress else { return .none }
+        let update = accumulator.record(bpm: bpm, at: monotonicTime)
+        progress = accumulator
+        if update.didComplete {
+            let boutID = UUID()
+            state = .completed(boutID: boutID)
+            return .completed(boutID)
+        }
+        state = .exercising(bpm: bpm, qualifyingDuration: update.qualifyingDuration)
+        return .progress(update)
+    }
+
+    mutating func sensorReconnecting(attempt: Int, generation eventGeneration: Int) {
+        guard eventGeneration == generation else { return }
+        switch state {
+        case .exercising, .reconnecting:
+            state = .reconnecting(
+                attempt: max(1, attempt),
+                qualifyingDuration: progress?.qualifyingDuration ?? 0
+            )
+        default:
+            break
+        }
+    }
+
+    mutating func streamResumed(bpm: Int, generation eventGeneration: Int) {
+        guard eventGeneration == generation, case .reconnecting = state else { return }
+        state = .exercising(bpm: bpm, qualifyingDuration: progress?.qualifyingDuration ?? 0)
+    }
+
+    mutating func sensorFailed(_ failure: WhoopFailure, generation eventGeneration: Int) -> ExerciseSessionEffect {
+        guard eventGeneration == generation else { return .none }
+        switch state {
+        case .preflighting, .ready:
+            invalidate(clearAlertIdentity: false)
+            return .preflightUnavailable
+        case .exercising, .reconnecting:
+            state = .failed(failure: failure, qualifyingDuration: progress?.qualifyingDuration ?? 0)
+            return .showFailure
+        default:
+            return .none
+        }
+    }
+
+    mutating func terminate(_ reason: ExerciseSessionTerminalReason) -> ExerciseSessionEffect {
+        guard state != .idle else { return .none }
+        let effect = reason.effect
+        invalidate(clearAlertIdentity: effect == .leaveDueFlow)
+        return effect
+    }
+
+    mutating func finishSuccess() {
+        guard case .completed = state else { return }
+        invalidate(clearAlertIdentity: true)
+    }
+
+    private mutating func invalidate(clearAlertIdentity: Bool) {
+        generation &+= 1
+        state = .idle
+        progress = nil
+        if clearAlertIdentity {
+            alertID = nil
+            originalSnoozeCount = 0
+        }
     }
 }
 
@@ -314,6 +560,7 @@ enum WhoopOperationEvent: Equatable {
     case subscribed
     case sample(Int)
     case exerciseActivated
+    case streamStale
     case disconnected
     case reconnectAttemptFailed
     case reconnectSetupFailed
@@ -464,6 +711,11 @@ struct WhoopOperationStateMachine {
             guard case .ready(let bpm) = state else { return }
             exerciseIsActive = true
             state = .streaming(bpm: bpm)
+        case .streamStale:
+            guard exerciseIsActive, case .streaming = state else { return }
+            reconnectAttempt = 1
+            isAwaitingReconnectDisconnect = true
+            state = .reconnecting(attempt: reconnectAttempt)
         case .disconnected:
             guard exerciseIsActive else {
                 state = .failed(.disconnected)
@@ -672,6 +924,7 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
     private var firstSampleTask: WhoopScheduledTask?
     private var readyLeaseTask: WhoopScheduledTask?
     private var reconnectWindowTask: WhoopScheduledTask?
+    private var sampleFreshnessTask: WhoopScheduledTask?
     private var reconnectStartedAt: TimeInterval?
 
     override convenience init() {
@@ -687,6 +940,7 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
 
     var statusText: String { state.statusText }
     var hasBinding: Bool { boundIdentifier != nil }
+    var activeOperationKind: WhoopOperationKind? { operation }
 
     /// Explicit Settings-only entry point. Constructing the central manager
     /// here is what may prompt for Bluetooth access.
@@ -715,6 +969,9 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
         readyLeaseTask = nil
         stateMachine.handle(.exerciseActivated, generation: generation)
         publishState()
+        if case .streaming = state {
+            startSampleFreshnessTimeout(generation: generation)
+        }
     }
 
     func cancel() {
@@ -856,6 +1113,31 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
         }
     }
 
+    private func startSampleFreshnessTimeout(generation: Int) {
+        sampleFreshnessTask?.cancel()
+        sampleFreshnessTask = scheduler.schedule(after: ExerciseProgressAccumulator.maximumSampleGap) { [weak self] in
+            self?.streamBecameStale(generation: generation)
+        }
+    }
+
+    private func streamBecameStale(generation: Int) {
+        guard generation == activeGeneration, case .streaming = state else { return }
+        stateMachine.handle(.streamStale, generation: generation)
+        publishState()
+        guard stateMachine.isAwaitingReconnectDisconnect,
+              let central,
+              let activePeripheral else {
+            completeWithFailure(.reconnectWindowExpired, generation: generation)
+            return
+        }
+        startReconnectWindow(generation: generation)
+        if let characteristic = measurementCharacteristic, characteristic.isNotifying {
+            activePeripheral.setNotifyValue(false, for: characteristic)
+        }
+        measurementCharacteristic = nil
+        central.cancelPeripheralConnection(activePeripheral)
+    }
+
     private func reconnect(generation: Int) {
         guard generation == activeGeneration,
               let central,
@@ -909,10 +1191,12 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
         firstSampleTask?.cancel()
         readyLeaseTask?.cancel()
         reconnectWindowTask?.cancel()
+        sampleFreshnessTask?.cancel()
         scanTask = nil
         firstSampleTask = nil
         readyLeaseTask = nil
         reconnectWindowTask = nil
+        sampleFreshnessTask = nil
         reconnectStartedAt = nil
 
         central?.stopScan()
@@ -1085,6 +1369,7 @@ extension WhoopHeartRateClient: CBPeripheralDelegate {
         if case .ready = state {
             startReadyLease(generation: generation)
         } else if case .streaming = state {
+            startSampleFreshnessTimeout(generation: generation)
             reconnectWindowTask?.cancel()
             reconnectWindowTask = nil
             reconnectStartedAt = nil

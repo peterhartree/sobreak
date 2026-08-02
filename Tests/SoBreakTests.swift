@@ -307,7 +307,7 @@ test("Snooze durations are settings-backed") {
     assertTrue(source.contains("case 1: return settings.snoozeDuration"), "First snooze should use configured duration")
     assertTrue(source.contains("case 2: return settings.shortSnoozeDuration"), "Second snooze should use configured duration")
     assertTrue(source.contains("default: return settings.persistentSnoozeDuration"), "Later snoozes should use configured duration")
-    assertTrue(source.contains("pendingSnoozeDuration = nextSnoozeSeconds"), "Visible snooze labels should snapshot the pending duration")
+    assertTrue(source.contains("pendingSnoozeDuration = snapshot.pendingSnoozeDuration"), "Visible snooze labels should use the stable due-alert snapshot")
     assertTrue(source.contains("let duration = pendingSnoozeDuration ?? snoozeDuration(forSnoozeNumber: snoozeCount)"), "Snooze action should use the same snapshotted duration")
 }
 
@@ -500,6 +500,23 @@ test("U2 platform services stay owned by the composition root") {
     assertTrue(whoopSource.contains("case .reconnectDisconnectCompleted"), "The next reconnect should start only after disconnection completes")
     assertTrue(whoopSource.components(separatedBy: "failSetupOrScheduleReconnect(").count == 5, "Service, characteristic and subscription failures should all use the reconnect hand-off")
     assertTrue(whoopSource.contains("central.cancelPeripheralConnection(activePeripheral)"), "A connected failed attempt should be cancelled before the next reconnect")
+}
+
+test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
+    let source = sourceFileContents()
+    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
+    assertTrue(source.contains("case exercising"), "Active exercise should be an explicit app phase")
+    assertTrue(source.contains("case .alertPending, .alertShown, .exercising: return .alert"), "Exercise must persist as a coarse due alert")
+    assertTrue(source.contains("presentDueAlert(snapshot, playSound: false, startPreflight: false)"), "Fallback should restore the same alert without sound or another preflight")
+    assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
+    assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
+    assertTrue(source.contains("withTimeInterval: 300"), "An exercise session should have a five-minute hard limit")
+    assertTrue(source.contains("exerciseCompletionJournal.save(entry)"), "Success should write its recovery journal first")
+    assertTrue(source.contains("exerciseLedger.ensureCompletedBout"), "Success and launch recovery should apply idempotent credit")
+    assertTrue(source.contains("reconcileExerciseCompletionIfNeeded()"), "Launch should reconcile interrupted success before restoring UI")
+    assertTrue(whoopSource.contains("struct ExerciseSessionStateMachine"), "Lifecycle transitions should remain independently testable")
+    assertTrue(whoopSource.contains("lastAppliedBoutID"), "The atomic ledger record should retain an idempotency marker")
+    assertTrue(whoopSource.contains("case streamStale"), "A stalled active stream should enter bounded reconnect")
 }
 
 // MARK: - Results

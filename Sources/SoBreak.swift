@@ -346,6 +346,32 @@ struct PersistedState {
         defaults.set(date.timeIntervalSince1970, forKey: Keys.lastAliveAt)
     }
 
+    mutating func resetForCompletedExercise(at freshWorkTimestamp: Date) {
+        workStartTime = freshWorkTimestamp
+        snoozeCount = 0
+        snoozeUntil = nil
+        activeWorkDuration = nil
+        activeAmberLeadTime = nil
+        pomodoroStart = nil
+        pomodoroDuration = nil
+        alertPendingSince = nil
+        fiveMoreClickCount = 0
+        coarsePhase = .working
+        lockedAt = nil
+        pausedUntil = nil
+        lastAliveAt = freshWorkTimestamp
+    }
+
+    func representsCompletedExercise(at freshWorkTimestamp: Date) -> Bool {
+        guard coarsePhase == .working,
+              snoozeCount == 0,
+              snoozeUntil == nil,
+              pausedUntil == nil,
+              lockedAt == nil,
+              let workStartTime else { return false }
+        return abs(workStartTime.timeIntervalSince(freshWorkTimestamp)) < 0.001
+    }
+
     private static func date(_ defaults: UserDefaults, _ key: String) -> Date? {
         guard defaults.object(forKey: key) != nil else { return nil }
         let value = defaults.double(forKey: key)
@@ -728,6 +754,7 @@ enum AppPhase {
     case working
     case alertPending
     case alertShown
+    case exercising
     case graceCountdown
     case nagging
     case paused
@@ -1816,12 +1843,27 @@ struct SettingStepper: View {
 
 // MARK: - App Controller
 
+private struct DueAlertSnapshot {
+    let id: UUID
+    let snoozeCount: Int
+    let message: String
+    let subtitle: String
+    let doge: DogeImage
+    let borderColor: Color
+    let backgroundTint: Color
+    let pendingSnoozeDuration: TimeInterval
+    let snoozeReadyLabel: String
+    let snoozeUnlockAt: Date
+}
+
 class SoBreakController: NSObject {
     private var statusItem: NSStatusItem!
     private var overlayController = OverlayWindowController()
     private let settings = AppSettings.shared
     private let homeNetworkService = HomeNetworkService()
     private let whoopHeartRateClient = WhoopHeartRateClient()
+    private let exerciseLedger = ExerciseDailyLedger()
+    private let exerciseCompletionJournal = ExerciseCompletionJournalStore()
     private lazy var settingsWindowController = SettingsWindowController(
         settings: settings,
         runtime: runtimeState,
@@ -1831,9 +1873,17 @@ class SoBreakController: NSObject {
         onResume: { [weak self] in self?.resumeFromPause() }
     )
     private var settingsCancellable: AnyCancellable?
+    private var whoopCancellable: AnyCancellable?
+    private var homeNetworkCancellable: AnyCancellable?
     private var dimWindows: [NSWindow] = []
 
     private var phase: AppPhase = .idle
+    private var exerciseSession = ExerciseSessionStateMachine()
+    private var exerciseSessionGeneration: Int?
+    private var exerciseTimeoutTimer: Timer?
+    private var dueAlertSnapshot: DueAlertSnapshot?
+    private var restoreExerciseAlertAfterWake = false
+    private var suppressOrdinaryUnlockUntil: Date?
     private var workStartTime: Date?
     private var snoozeCount: Int = 0
     private var snoozeUntil: Date?
@@ -1885,7 +1935,9 @@ class SoBreakController: NSObject {
     static let maxPauseDuration: TimeInterval = 3 * 3600
 
     func start() {
+        reconcileExerciseCompletionIfNeeded()
         observeSettings()
+        observeExerciseServices()
         setupMenuBar()
         setupNotifications()
         setupTimers()
@@ -1918,7 +1970,7 @@ class SoBreakController: NSObject {
     private func coarsePhase(for phase: AppPhase) -> PersistedState.CoarsePhase {
         switch phase {
         case .idle, .working, .paused: return .working
-        case .alertPending, .alertShown: return .alert
+        case .alertPending, .alertShown, .exercising: return .alert
         case .graceCountdown: return .grace
         case .nagging: return .nagging
         }
@@ -1985,6 +2037,22 @@ class SoBreakController: NSObject {
         settingsCancellable = settings.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async {
                 self?.settingsDidChange()
+            }
+        }
+    }
+
+    private func observeExerciseServices() {
+        whoopCancellable = whoopHeartRateClient.$state.sink { [weak self] state in
+            let operationKind = self?.whoopHeartRateClient.activeOperationKind
+            DispatchQueue.main.async {
+                self?.handleWhoopState(state, operationKind: operationKind)
+            }
+        }
+        homeNetworkCancellable = homeNetworkService.$status.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.phase == .exercising,
+                      self.homeNetworkService.permission != .authorised else { return }
+                self.endExerciseSession(reason: .permissionRevoked)
             }
         }
     }
@@ -2091,6 +2159,13 @@ class SoBreakController: NSObject {
             )
             updateStatusMenuItem("Break reminder showing")
 
+        case .exercising:
+            button.attributedTitle = NSAttributedString(
+                string: "♥",
+                attributes: [.foregroundColor: NSColor.systemPink, .font: NSFont.systemFont(ofSize: 14, weight: .bold)]
+            )
+            updateStatusMenuItem("Exercise break in progress")
+
         case .graceCountdown:
             let remaining = graceRemainingSeconds()
             let m = remaining / 60
@@ -2144,6 +2219,14 @@ class SoBreakController: NSObject {
     #endif
 
     private func settingsDidChange() {
+        if !settings.exerciseEnabled {
+            if phase == .exercising {
+                endExerciseSession(reason: .featureDisabled)
+                return
+            }
+            cancelExerciseOpportunity(reason: .featureDisabled)
+        }
+
         if settings.mediaDeferralEnabled == false, phase == .alertPending {
             showBreakAlert()
             return
@@ -2181,12 +2264,48 @@ class SoBreakController: NSObject {
             name: NSNotification.Name("com.apple.screenIsLocked"),
             object: nil
         )
+
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.addObserver(
+            self,
+            selector: #selector(systemWillSleep),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        workspaceNotifications.addObserver(
+            self,
+            selector: #selector(systemDidWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func systemWillSleep(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.suspendExerciseForSleepIfNeeded()
+        }
+    }
+
+    @objc private func systemDidWake(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.restoreExerciseAlertAfterSleepIfNeeded()
+        }
     }
 
     @objc private func screenDidUnlock() {
         NSLog("[SoBreak] Screen unlocked")
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if self.restoreExerciseAlertAfterWake {
+                self.lockedAt = nil
+                self.restoreExerciseAlertAfterSleepIfNeeded()
+                return
+            }
+            if let until = self.suppressOrdinaryUnlockUntil, Date() <= until {
+                self.suppressOrdinaryUnlockUntil = nil
+                return
+            }
+            self.suppressOrdinaryUnlockUntil = nil
             guard self.phase != .paused else {
                 self.lockedAt = nil
                 self.persistState()
@@ -2214,6 +2333,12 @@ class SoBreakController: NSObject {
         NSLog("[SoBreak] Screen locked — pausing timers")
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if self.phase == .exercising {
+                self.suspendExerciseForSleepIfNeeded()
+                return
+            }
+            self.cancelExerciseOpportunity(reason: .sleep)
+            self.dueAlertSnapshot = nil
             guard self.phase != .paused else {
                 // Stay paused; just remember the lock so pause expiry can wait for unlock.
                 self.lockedAt = Date()
@@ -2257,6 +2382,8 @@ class SoBreakController: NSObject {
         graceTimer = nil
         nagTimer?.invalidate()
         nagTimer = nil
+        exerciseTimeoutTimer?.invalidate()
+        exerciseTimeoutTimer = nil
     }
 
     private func deferredAlertDelayRemainingSeconds(now: Date = Date()) -> Int? {
@@ -2327,9 +2454,12 @@ class SoBreakController: NSObject {
     // MARK: - Core Logic
 
     private func startWorking() {
+        cancelExerciseOpportunity(reason: .normalBreak)
         cancelAllTimers()
         hideDim()
         overlayController.dismiss()
+        dueAlertSnapshot = nil
+        restoreExerciseAlertAfterWake = false
         phase = .working
         workStartTime = workStartTime ?? Date()
         snoozeCount = 0
@@ -2451,6 +2581,7 @@ class SoBreakController: NSObject {
 
     private func showBreakAlert() {
         NSLog("[SoBreak] Showing break alert (snoozeCount: \(snoozeCount))")
+        cancelExerciseOpportunity(reason: .normalBreak)
         phase = .alertShown
         mediaHoldoffEndedAt = nil
         alertPendingSince = nil
@@ -2471,28 +2602,51 @@ class SoBreakController: NSObject {
             message = Messages.snoozeEscalationFallback(snoozeCount: snoozeCount)
         }
 
-        let dogeEnum = DogeImage.forAlert(snoozeCount: snoozeCount)
-        overlayController.dogeImageEnum = dogeEnum
-        overlayController.dogeImage = dogeEnum.nsImage
-
-        // Mood-coloured border and background tint
+        let doge = DogeImage.forAlert(snoozeCount: snoozeCount)
+        let borderColor: Color
+        let backgroundTint: Color
         if snoozeCount == 0 {
-            overlayController.borderColor = Palette.suiYellow
-            overlayController.backgroundTint = Color(red: 1.0, green: 0.976, blue: 0.890) // #FFF9E3
+            borderColor = Palette.suiYellow
+            backgroundTint = Color(red: 1.0, green: 0.976, blue: 0.890)
         } else if snoozeCount <= 2 {
-            overlayController.borderColor = Palette.suiOrange
-            overlayController.backgroundTint = Color(red: 1.0, green: 0.965, blue: 0.863) // warmer
+            borderColor = Palette.suiOrange
+            backgroundTint = Color(red: 1.0, green: 0.965, blue: 0.863)
         } else {
-            overlayController.borderColor = Palette.suiPink
-            overlayController.backgroundTint = Color(red: 1.0, green: 0.950, blue: 0.878) // warmest
+            borderColor = Palette.suiPink
+            backgroundTint = Color(red: 1.0, green: 0.950, blue: 0.878)
         }
 
-        overlayController.message = message
-        overlayController.subtitle = snoozeCount > 0 ? "Snoozed \(snoozeCount) time\(snoozeCount == 1 ? "" : "s") · \(elapsed) min active" : "\(elapsed) min of continuous work"
         let nextSnoozeSeconds = snoozeDuration(forSnoozeNumber: snoozeCount + 1)
-        pendingSnoozeDuration = nextSnoozeSeconds
-        snoozeReadyLabel = "Snooze \(formatMinutes(nextSnoozeSeconds))"
-        snoozeUnlockAt = Date().addingTimeInterval(snoozeConfirmationDelay())
+        let snapshot = DueAlertSnapshot(
+            id: UUID(),
+            snoozeCount: snoozeCount,
+            message: message,
+            subtitle: snoozeCount > 0
+                ? "Snoozed \(snoozeCount) time\(snoozeCount == 1 ? "" : "s") · \(elapsed) min active"
+                : "\(elapsed) min of continuous work",
+            doge: doge,
+            borderColor: borderColor,
+            backgroundTint: backgroundTint,
+            pendingSnoozeDuration: nextSnoozeSeconds,
+            snoozeReadyLabel: "Snooze \(formatMinutes(nextSnoozeSeconds))",
+            snoozeUnlockAt: Date().addingTimeInterval(snoozeConfirmationDelay())
+        )
+        dueAlertSnapshot = snapshot
+        presentDueAlert(snapshot, playSound: settings.soundEnabled, startPreflight: true)
+    }
+
+    private func presentDueAlert(_ snapshot: DueAlertSnapshot, playSound: Bool, startPreflight: Bool) {
+        phase = .alertShown
+        snoozeCount = snapshot.snoozeCount
+        overlayController.dogeImageEnum = snapshot.doge
+        overlayController.dogeImage = snapshot.doge.nsImage
+        overlayController.borderColor = snapshot.borderColor
+        overlayController.backgroundTint = snapshot.backgroundTint
+        overlayController.message = snapshot.message
+        overlayController.subtitle = snapshot.subtitle
+        pendingSnoozeDuration = snapshot.pendingSnoozeDuration
+        snoozeReadyLabel = snapshot.snoozeReadyLabel
+        snoozeUnlockAt = snapshot.snoozeUnlockAt
         overlayController.snoozeLabel = snoozeReadyLabel
         overlayController.showSnooze = true
         overlayController.showTakeBreak = true
@@ -2507,9 +2661,232 @@ class SoBreakController: NSObject {
 
         overlayController.isCompact = false
         showDim(opacity: 0.4, blocking: true)
-        overlayController.show(playSound: settings.soundEnabled, position: .center)
+        overlayController.show(playSound: playSound, position: .center)
         updateMenuBarDisplay()
         persistState()
+        if startPreflight {
+            startExercisePreflightIfEligible(for: snapshot)
+        }
+    }
+
+    // MARK: - Exercise Break Lifecycle
+
+    private func startExercisePreflightIfEligible(for snapshot: DueAlertSnapshot) {
+        let configuration = settings.exerciseConfiguration
+        let currentSSID = homeNetworkService.refreshWithoutPrompt()
+        guard ExerciseEligibility.isEligible(
+            configuration: configuration,
+            currentSSID: currentSSID,
+            completedBouts: exerciseLedger.completedCount
+        ), whoopHeartRateClient.hasBinding else { return }
+
+        let generation = exerciseSession.beginPreflight(
+            alertID: snapshot.id,
+            snoozeCount: snapshot.snoozeCount
+        )
+        exerciseSessionGeneration = generation
+        whoopHeartRateClient.startPreflight()
+    }
+
+    private func handleWhoopState(_ state: WhoopOperationState, operationKind: WhoopOperationKind?) {
+        guard let generation = exerciseSessionGeneration,
+              operationKind == .preflight else { return }
+
+        switch state {
+        case .ready(let bpm):
+            exerciseSession.sensorReady(bpm: bpm, generation: generation)
+
+        case .streaming(let bpm):
+            if case .reconnecting = exerciseSession.state {
+                exerciseSession.streamResumed(bpm: bpm, generation: generation)
+            }
+            let effect = exerciseSession.record(
+                bpm: bpm,
+                at: ProcessInfo.processInfo.systemUptime,
+                generation: generation
+            )
+            if case .completed(let boutID) = effect {
+                completeExerciseBout(id: boutID)
+            }
+
+        case .reconnecting(let attempt):
+            exerciseSession.sensorReconnecting(attempt: attempt, generation: generation)
+
+        case .failed(let failure):
+            let effect = exerciseSession.sensorFailed(failure, generation: generation)
+            if effect == .preflightUnavailable {
+                exerciseSessionGeneration = nil
+            }
+
+        default:
+            break
+        }
+    }
+
+    /// Wired to the alert action in the UI unit. The network and quota are
+    /// deliberately checked again at the moment exercise starts.
+    private func startExerciseFromAlert() {
+        guard phase == .alertShown,
+              let generation = exerciseSessionGeneration,
+              let snapshot = dueAlertSnapshot,
+              exerciseSession.alertID == snapshot.id else { return }
+
+        let configuration = settings.exerciseConfiguration
+        let currentSSID = homeNetworkService.refreshWithoutPrompt()
+        let remainsEligible = ExerciseEligibility.isEligible(
+            configuration: configuration,
+            currentSSID: currentSSID,
+            completedBouts: exerciseLedger.completedCount
+        )
+        guard exerciseSession.startExercise(
+            targetBPM: configuration.targetBPM,
+            requiredDuration: configuration.qualifyingDuration,
+            networkIsStillEligible: remainsEligible,
+            generation: generation
+        ) else {
+            cancelExerciseOpportunity(reason: .ended)
+            presentDueAlert(snapshot, playSound: false, startPreflight: false)
+            return
+        }
+
+        phase = .exercising
+        hideDim()
+        overlayController.dismiss()
+        whoopHeartRateClient.beginExerciseStreaming()
+        exerciseTimeoutTimer?.invalidate()
+        exerciseTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+            self?.endExerciseSession(reason: .timedOut)
+        }
+        updateMenuBarDisplay()
+        persistState()
+    }
+
+    private func retryExerciseAfterFailure() {
+        guard let snapshot = dueAlertSnapshot else { return }
+        cancelExerciseOpportunity(reason: .sensorFailed)
+        phase = .alertShown
+        presentDueAlert(snapshot, playSound: false, startPreflight: true)
+    }
+
+    private func takeNormalBreakFromExercise() {
+        cancelExerciseOpportunity(reason: .normalBreak)
+        dueAlertSnapshot = nil
+        takeBreak()
+    }
+
+    private func endExerciseSession(reason: ExerciseSessionTerminalReason) {
+        let effect = exerciseSession.terminate(reason)
+        stopExerciseTransport()
+
+        guard effect == .restoreDueAlert, let snapshot = dueAlertSnapshot else { return }
+        presentDueAlert(snapshot, playSound: false, startPreflight: false)
+    }
+
+    private func cancelExerciseOpportunity(reason: ExerciseSessionTerminalReason) {
+        guard exerciseSession.state != .idle else { return }
+        _ = exerciseSession.terminate(reason)
+        stopExerciseTransport()
+    }
+
+    private func stopExerciseTransport() {
+        exerciseSessionGeneration = nil
+        exerciseTimeoutTimer?.invalidate()
+        exerciseTimeoutTimer = nil
+        whoopHeartRateClient.cancel()
+    }
+
+    private func completeExerciseBout(id boutID: UUID) {
+        guard case .completed(let completedID) = exerciseSession.state,
+              completedID == boutID else { return }
+
+        let completionDate = Date()
+        let completionDay = ExerciseDailyLedger.localDayIdentifier(
+            for: completionDate,
+            calendar: .autoupdatingCurrent
+        )
+        let entry = ExerciseCompletionJournalEntry(
+            boutID: boutID,
+            completionDate: completionDate,
+            completionDay: completionDay,
+            freshWorkTimestamp: completionDate
+        )
+
+        exerciseCompletionJournal.save(entry)
+        _ = exerciseLedger.ensureCompletedBout(id: boutID, completionDay: completionDay)
+        beginFreshWorkCycleAfterExercise(at: completionDate)
+
+        let workStateIsDurable = PersistedState.load().representsCompletedExercise(at: completionDate)
+        if workStateIsDurable,
+           exerciseLedger.hasAppliedBout(id: boutID, completionDay: completionDay) {
+            exerciseCompletionJournal.clear(matching: boutID)
+        }
+
+        exerciseSession.finishSuccess()
+        stopExerciseTransport()
+        dueAlertSnapshot = nil
+        updateMenuBarDisplay()
+    }
+
+    private func beginFreshWorkCycleAfterExercise(at date: Date) {
+        cancelAllTimers()
+        hideDim()
+        overlayController.dismiss()
+        phase = .working
+        workStartTime = date
+        snoozeCount = 0
+        snoozeUntil = nil
+        mediaHoldoffEndedAt = nil
+        alertPendingSince = nil
+        graceStartTime = nil
+        customWorkDuration = nil
+        pomodoroStartTime = nil
+        activeWorkDuration = settings.workDuration
+        activeAmberLeadTime = settings.amberLeadTime
+        snoozeUnlockAt = nil
+        pendingSnoozeDuration = nil
+        fiveMoreUnlockAt = nil
+        fiveMoreClickCount = 0
+        lockedAt = nil
+        pausedUntil = nil
+        restoreExerciseAlertAfterWake = false
+        persistState()
+    }
+
+    private func reconcileExerciseCompletionIfNeeded() {
+        guard let entry = exerciseCompletionJournal.load() else { return }
+        _ = exerciseLedger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
+        var workState = PersistedState.load()
+        workState.resetForCompletedExercise(at: entry.freshWorkTimestamp)
+        workState.save()
+        if PersistedState.load().representsCompletedExercise(at: entry.freshWorkTimestamp),
+           exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
+            exerciseCompletionJournal.clear(matching: entry.boutID)
+        }
+    }
+
+    private func suspendExerciseForSleepIfNeeded() {
+        guard !restoreExerciseAlertAfterWake,
+              phase == .exercising,
+              dueAlertSnapshot != nil else { return }
+        _ = exerciseSession.terminate(.sleep)
+        stopExerciseTransport()
+        restoreExerciseAlertAfterWake = true
+        lockedAt = Date()
+        overlayController.dismiss()
+        hideDim()
+        // Keep the persisted coarse phase as alert so a relaunch during sleep
+        // cannot turn the still-due break into a fresh work cycle.
+        phase = .exercising
+        updateMenuBarDisplay()
+        persistState()
+    }
+
+    private func restoreExerciseAlertAfterSleepIfNeeded() {
+        guard restoreExerciseAlertAfterWake, let snapshot = dueAlertSnapshot else { return }
+        restoreExerciseAlertAfterWake = false
+        lockedAt = nil
+        suppressOrdinaryUnlockUntil = Date().addingTimeInterval(10)
+        presentDueAlert(snapshot, playSound: false, startPreflight: false)
     }
 
     // MARK: - Snooze
@@ -2521,6 +2898,8 @@ class SoBreakController: NSObject {
             return
         }
 
+        cancelExerciseOpportunity(reason: .snoozed)
+        dueAlertSnapshot = nil
         snoozeUnlockAt = nil
         snoozeCount += 1
         let duration = pendingSnoozeDuration ?? snoozeDuration(forSnoozeNumber: snoozeCount)
@@ -2557,6 +2936,8 @@ class SoBreakController: NSObject {
 
     private func takeBreak() {
         NSLog("[SoBreak] User chose 'Take a break' — starting grace countdown")
+        cancelExerciseOpportunity(reason: .normalBreak)
+        dueAlertSnapshot = nil
         phase = .graceCountdown
         graceStartTime = Date()
         graceDuration = settings.gracePeriod
@@ -2663,6 +3044,9 @@ class SoBreakController: NSObject {
     func pause(for duration: TimeInterval) {
         let capped = min(max(duration, 60), Self.maxPauseDuration)
         NSLog("[SoBreak] Paused for \(Int(capped / 60)) min")
+        cancelExerciseOpportunity(reason: .normalBreak)
+        dueAlertSnapshot = nil
+        restoreExerciseAlertAfterWake = false
         cancelAllTimers()
         hideDim()
         overlayController.dismiss()

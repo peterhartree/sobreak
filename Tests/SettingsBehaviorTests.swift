@@ -77,6 +77,10 @@ struct SettingsBehaviorTestRunner {
             ("exercise ledger persists and follows the local day", testExerciseLedger),
             ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
             ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
+            ("exercise lifecycle preserves the due alert and completes once", testExerciseLifecycle),
+            ("exercise terminal paths restore or leave the due flow correctly", testExerciseTerminalPaths),
+            ("exercise completion journal reconciles idempotently", testExerciseCompletionRecovery),
+            ("completed exercise resets the persisted work cycle", testCompletedExerciseWorkCycle),
             ("heart-rate payloads parse both standard formats", testHeartRateParser),
             ("WHOOP setup state machine binds only after a valid sample", testWhoopBindingStateMachine),
             ("WHOOP candidate selection is one shot", testWhoopCandidateSelectionIsOneShot),
@@ -363,11 +367,20 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(ledger.completedCount, 2, "Lowering quota does not rewrite the ledger")
         try expectEqual(ExerciseEligibility.isEligible(configuration: loweredQuota, currentSSID: "EXAMPLEWIFI", completedBouts: ledger.completedCount), false, "Lowered quota is exhausted")
 
-        defaults.set(-99, forKey: ExerciseDailyLedger.completedCountKey)
+        let localDay = ExerciseDailyLedger.localDayIdentifier(for: now, calendar: calendar)
+        let negativeData = try JSONSerialization.data(withJSONObject: [
+            "localDay": localDay,
+            "completedCount": -99,
+        ])
+        defaults.set(negativeData, forKey: ExerciseDailyLedger.recordKey)
         let negative = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { now })
         try expectEqual(negative.completedCount, 0, "Negative persisted counts clamp to zero")
 
-        defaults.set(Int.max, forKey: ExerciseDailyLedger.completedCountKey)
+        let hugeData = try JSONSerialization.data(withJSONObject: [
+            "localDay": localDay,
+            "completedCount": Int.max,
+        ])
+        defaults.set(hugeData, forKey: ExerciseDailyLedger.recordKey)
         let huge = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { now })
         try expectEqual(huge.completedCount, ExerciseDailyLedger.maximumCompletedCount, "Huge persisted counts clamp safely")
     }
@@ -389,6 +402,126 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(repeated.didComplete, false, "Completion cannot be emitted twice")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12), true, "Two-second sample is fresh")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12.001), false, "Older sample is stale")
+    }
+
+    static func testExerciseLifecycle() throws {
+        var machine = ExerciseSessionStateMachine()
+        let alertID = UUID()
+        let generation = machine.beginPreflight(alertID: alertID, snoozeCount: 2)
+        try expectEqual(machine.state, .preflighting, "A due alert begins bounded preflight")
+
+        machine.sensorReady(bpm: 72, generation: generation + 1)
+        try expectEqual(machine.state, .preflighting, "A stale callback cannot make exercise available")
+        machine.sensorReady(bpm: 72, generation: generation)
+        try expectEqual(machine.state, .ready(bpm: 72), "A fresh sample makes exercise available")
+        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, networkIsStillEligible: false, generation: generation), false, "Start rechecks the home network")
+        try expectEqual(machine.state, .ready(bpm: 72), "A failed network recheck leaves the original alert ready to restore")
+        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, networkIsStillEligible: true, generation: generation), true, "An eligible ready session starts")
+
+        _ = machine.record(bpm: 100, at: 0, generation: generation)
+        _ = machine.record(bpm: 110, at: 1, generation: generation)
+        _ = machine.record(bpm: 90, at: 2, generation: generation)
+        _ = machine.record(bpm: 105, at: 3, generation: generation)
+        _ = machine.record(bpm: 105, at: 4, generation: generation)
+        let completion = machine.record(bpm: 105, at: 5, generation: generation)
+        guard case .completed(let boutID) = completion else {
+            throw TestFailure(description: "Cumulative qualifying time should complete the bout")
+        }
+        try expectEqual(machine.state, .completed(boutID: boutID), "The machine enters one terminal success state")
+        try expectEqual(machine.record(bpm: 180, at: 6, generation: generation), .none, "A late sample cannot complete twice")
+        try expectEqual(machine.alertID, alertID, "The same due alert identity survives the exercise lifecycle")
+        try expectEqual(machine.originalSnoozeCount, 2, "The original snooze count survives the exercise lifecycle")
+    }
+
+    static func testExerciseTerminalPaths() throws {
+        let restoringReasons: [ExerciseSessionTerminalReason] = [
+            .ended, .closed, .timedOut, .sleep, .permissionRevoked,
+            .featureDisabled, .sensorFailed,
+        ]
+        for reason in restoringReasons {
+            var machine = ExerciseSessionStateMachine()
+            let generation = machine.beginPreflight(alertID: UUID(), snoozeCount: 3)
+            machine.sensorReady(bpm: 80, generation: generation)
+            _ = machine.startExercise(targetBPM: 100, requiredDuration: 60, networkIsStillEligible: true, generation: generation)
+            _ = machine.record(bpm: 120, at: 0, generation: generation)
+            _ = machine.record(bpm: 120, at: 1, generation: generation)
+            try expectEqual(machine.terminate(reason), .restoreDueAlert, "\(reason) restores the due alert")
+            try expectEqual(machine.state, .idle, "\(reason) clears partial progress")
+            machine.sensorReady(bpm: 200, generation: generation)
+            try expectEqual(machine.state, .idle, "\(reason) invalidates callbacks")
+        }
+
+        for reason in [ExerciseSessionTerminalReason.snoozed, .normalBreak] {
+            var machine = ExerciseSessionStateMachine()
+            _ = machine.beginPreflight(alertID: UUID(), snoozeCount: 1)
+            try expectEqual(machine.terminate(reason), .leaveDueFlow, "\(reason) continues the selected ordinary flow")
+        }
+
+        var reconnecting = ExerciseSessionStateMachine()
+        let generation = reconnecting.beginPreflight(alertID: UUID(), snoozeCount: 0)
+        reconnecting.sensorReady(bpm: 101, generation: generation)
+        _ = reconnecting.startExercise(targetBPM: 100, requiredDuration: 60, networkIsStillEligible: true, generation: generation)
+        _ = reconnecting.record(bpm: 105, at: 0, generation: generation)
+        _ = reconnecting.record(bpm: 105, at: 1, generation: generation)
+        reconnecting.sensorReconnecting(attempt: 1, generation: generation)
+        try expectEqual(reconnecting.state, .reconnecting(attempt: 1, qualifyingDuration: 1), "Reconnect preserves earned progress in memory")
+        try expectEqual(reconnecting.sensorFailed(.reconnectExhausted, generation: generation), .showFailure, "Exhaustion exposes explicit failure actions")
+        try expectEqual(reconnecting.state, .failed(failure: .reconnectExhausted, qualifyingDuration: 1), "Failure preserves truthful progress only until terminal fallback")
+    }
+
+    static func testExerciseCompletionRecovery() throws {
+        let defaults = isolatedDefaults()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let completedAt = calendar.date(from: DateComponents(year: 2026, month: 8, day: 3, hour: 0, minute: 1))!
+        let journal = ExerciseCompletionJournalStore(defaults: defaults)
+        let ledger = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { completedAt })
+        let entry = ExerciseCompletionJournalEntry(
+            boutID: UUID(),
+            completionDate: completedAt,
+            completionDay: ExerciseDailyLedger.localDayIdentifier(for: completedAt, calendar: calendar),
+            freshWorkTimestamp: completedAt
+        )
+
+        journal.save(entry)
+        try expectEqual(journal.load(), entry, "The journal is durable before either completion write")
+        try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Recovery applies the bout once")
+        try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Reapplying the same journal is idempotent")
+        try expectEqual(ledger.completedCount, 1, "Exactly one daily credit survives recovery")
+
+        let relaunchedJournal = ExerciseCompletionJournalStore(defaults: defaults)
+        try expectEqual(relaunchedJournal.load(), entry, "A crash before clearing leaves recovery evidence")
+        _ = ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
+        relaunchedJournal.clear(matching: entry.boutID)
+        try expectEqual(relaunchedJournal.load(), nil, "The matching journal clears after both stores agree")
+        try expectEqual(ledger.completedCount, 1, "Clearing recovery cannot duplicate credit")
+    }
+
+    static func testCompletedExerciseWorkCycle() throws {
+        let defaults = isolatedDefaults()
+        let completedAt = Date(timeIntervalSince1970: 1_785_750_060)
+        var state = PersistedState(
+            workStartTime: completedAt.addingTimeInterval(-7_200),
+            snoozeCount: 4,
+            snoozeUntil: completedAt.addingTimeInterval(300),
+            activeWorkDuration: 3_600,
+            activeAmberLeadTime: 300,
+            pomodoroStart: completedAt.addingTimeInterval(-600),
+            pomodoroDuration: 1_500,
+            alertPendingSince: completedAt.addingTimeInterval(-60),
+            fiveMoreClickCount: 3,
+            coarsePhase: .nagging,
+            lockedAt: completedAt.addingTimeInterval(-10),
+            pausedUntil: completedAt.addingTimeInterval(600),
+            lastAliveAt: completedAt.addingTimeInterval(-1)
+        )
+        state.resetForCompletedExercise(at: completedAt)
+        state.save(to: defaults)
+        let restored = PersistedState.load(from: defaults)
+        try expectEqual(restored.representsCompletedExercise(at: completedAt), true, "A completion persists one fresh working cycle")
+        try expectEqual(restored.snoozeCount, 0, "Old snooze escalation is cleared")
+        try expectEqual(restored.alertPendingSince, nil, "Old overdue state is cleared")
+        try expectEqual(restored.pomodoroStart, nil, "Old focus timer is cleared")
     }
 
     static func testHeartRateParser() throws {
@@ -514,6 +647,22 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(machine.state, .reconnecting(attempt: 2), "Exactly one second reconnect attempt is allowed")
         machine.handle(.reconnectAttemptFailed, generation: generation)
         try expectEqual(machine.state, .failed(.reconnectExhausted), "Two failed attempts terminate")
+
+        var stale = WhoopOperationStateMachine()
+        let staleGeneration = stale.start(.preflight, hasBoundPeripheral: true)
+        stale.handle(.bluetoothReady, generation: staleGeneration)
+        _ = stale.selectCandidate(isWhoop: true, matchesBoundIdentifier: true, generation: staleGeneration)
+        stale.handle(.connected, generation: staleGeneration)
+        stale.handle(.heartRateServiceDiscovered, generation: staleGeneration)
+        stale.handle(.measurementCharacteristicDiscovered, generation: staleGeneration)
+        stale.handle(.subscribed, generation: staleGeneration)
+        stale.handle(.sample(80), generation: staleGeneration)
+        stale.handle(.exerciseActivated, generation: staleGeneration)
+        stale.handle(.streamStale, generation: staleGeneration)
+        try expectEqual(stale.state, .reconnecting(attempt: 1), "A stale active stream starts reconnect attempt one")
+        try expectEqual(stale.isAwaitingReconnectDisconnect, true, "Stale stream waits for the old connection to cancel")
+        stale.handle(.reconnectDisconnectCompleted, generation: staleGeneration)
+        try expectEqual(stale.isAwaitingReconnectDisconnect, false, "Cancellation completion releases the reconnect")
 
         var leased = WhoopOperationStateMachine()
         let leaseGeneration = leased.start(.settingsBinding, hasBoundPeripheral: false)
