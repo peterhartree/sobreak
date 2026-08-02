@@ -231,7 +231,7 @@ test("Deferred media alert waits after media stops") {
 test("Settings window is available from the menu") {
     let source = sourceFileContents()
     assertTrue(source.contains("class SettingsWindowController"), "App should define a settings window controller")
-    assertTrue(source.contains("SettingsView(settings: settings"), "Settings window should host the SwiftUI settings view")
+    assertTrue(source.contains("let view = SettingsView("), "Settings window should host the SwiftUI settings view")
     assertTrue(source.contains("NSMenuItem(title: \"Settings...\""), "Menu should expose a Settings item")
     assertTrue(source.contains("#selector(showSettings)"), "Settings menu item should open the settings window")
 }
@@ -462,6 +462,44 @@ test("WHOOP exercise domain source is registered without UI dependencies") {
     }
     assertTrue(buildSource.contains("Sources/WhoopExercise.swift"), "Release and debug builds should compile WhoopExercise.swift")
     assertTrue(buildSource.contains("Sources/SoBreak.swift"), "Build should continue compiling SoBreak.swift")
+}
+
+test("U2 privacy keys and macOS 13 framework target are packaged") {
+    let plistSource = projectFileContents("Info.plist")
+    let buildSource = projectFileContents("build.sh")
+    assertTrue(plistSource.contains("NSBluetoothAlwaysUsageDescription"), "The app should explain Bluetooth use")
+    assertTrue(plistSource.contains("NSLocationUsageDescription"), "The app should include the macOS Location purpose key")
+    assertTrue(plistSource.contains("NSLocationWhenInUseUsageDescription"), "The app should explain foreground Location use")
+    for framework in ["CoreBluetooth", "CoreWLAN", "CoreLocation"] {
+        assertTrue(buildSource.contains("-framework \(framework)"), "Build should link \(framework)")
+    }
+    assertTrue(buildSource.contains("-target \"$(uname -m)-apple-macosx13.0\""), "The compiler target should explicitly remain macOS 13")
+}
+
+test("U2 platform services stay owned by the composition root") {
+    let source = sourceFileContents()
+    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
+    assertTrue(whoopSource.contains("final class HomeNetworkService"), "WHOOP source should own current-interface SSID access")
+    assertTrue(whoopSource.contains("final class WhoopHeartRateClient"), "WHOOP source should own the bounded BLE client")
+    assertTrue(!whoopSource.contains("scanForNetworks"), "SSID access must never scan nearby networks")
+    assertTrue(source.contains("private let homeNetworkService = HomeNetworkService()"), "SoBreakController should retain the Location service")
+    assertTrue(source.contains("private let whoopHeartRateClient = WhoopHeartRateClient()"), "SoBreakController should retain the Bluetooth client")
+    assertTrue(source.contains("homeNetworkService: homeNetworkService"), "Settings should receive the retained Location service")
+    assertTrue(source.contains("whoopHeartRateClient: whoopHeartRateClient"), "Settings should receive the retained Bluetooth client")
+    assertTrue(source.contains("Button(\"Check setup\")"), "Foreground Settings should expose the permission/setup action")
+    assertTrue(source.contains("Button(\"Forget WHOOP\")"), "Settings should expose explicit unbinding")
+    assertTrue(whoopSource.contains("CBCentralManagerOptionShowPowerAlertKey: false"), "Background/preflight work must suppress system power alerts")
+    assertTrue(whoopSource.contains("CBCentralManager.authorization == .allowedAlways"), "Preflight must require an existing Bluetooth grant")
+    assertTrue(whoopSource.contains("retrievePeripherals(withIdentifiers: [boundIdentifier])"), "Preflight should retrieve only the bound identifier")
+    assertTrue(whoopSource.contains("central?.stopScan()"), "Cleanup should stop scanning")
+    assertTrue(whoopSource.contains("peripheral.setNotifyValue(false, for: characteristic)"), "Cleanup should unsubscribe")
+    assertTrue(whoopSource.contains("central?.cancelPeripheralConnection(peripheral)"), "Cleanup should cancel the local connection")
+    assertTrue(whoopSource.contains("activePeripheral == nil"), "Candidate selection should ignore discoveries after a peripheral is retained")
+    assertTrue(whoopSource.contains("stateMachine.selectCandidate("), "The client should use the one-shot candidate-selection seam")
+    assertTrue(whoopSource.contains("case .reconnectSetupFailed"), "Post-connect setup failure should enter the disconnect hand-off")
+    assertTrue(whoopSource.contains("case .reconnectDisconnectCompleted"), "The next reconnect should start only after disconnection completes")
+    assertTrue(whoopSource.components(separatedBy: "failSetupOrScheduleReconnect(").count == 5, "Service, characteristic and subscription failures should all use the reconnect hand-off")
+    assertTrue(whoopSource.contains("central.cancelPeripheralConnection(activePeripheral)"), "A connected failed attempt should be cancelled before the next reconnect")
 }
 
 // MARK: - Results

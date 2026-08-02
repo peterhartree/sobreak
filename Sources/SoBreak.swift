@@ -1412,20 +1412,34 @@ class SettingsWindowController {
     private var window: NSWindow?
     private let settings: AppSettings
     private let runtime: RuntimeState
+    private let homeNetworkService: HomeNetworkService
+    private let whoopHeartRateClient: WhoopHeartRateClient
     private let onPause: (TimeInterval) -> Void
     private let onResume: () -> Void
 
     init(settings: AppSettings, runtime: RuntimeState,
+         homeNetworkService: HomeNetworkService,
+         whoopHeartRateClient: WhoopHeartRateClient,
          onPause: @escaping (TimeInterval) -> Void, onResume: @escaping () -> Void) {
         self.settings = settings
         self.runtime = runtime
+        self.homeNetworkService = homeNetworkService
+        self.whoopHeartRateClient = whoopHeartRateClient
         self.onPause = onPause
         self.onResume = onResume
     }
 
     func show() {
         let size = NSSize(width: 500, height: 680)
-        let view = SettingsView(settings: settings, runtime: runtime, onPause: onPause, onResume: onResume)
+        _ = homeNetworkService.refreshWithoutPrompt()
+        let view = SettingsView(
+            settings: settings,
+            runtime: runtime,
+            homeNetworkService: homeNetworkService,
+            whoopHeartRateClient: whoopHeartRateClient,
+            onPause: onPause,
+            onResume: onResume
+        )
             .frame(width: size.width, height: size.height)
         let hostingView = NSHostingView(rootView: view)
 
@@ -1452,6 +1466,8 @@ class SettingsWindowController {
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var runtime: RuntimeState
+    @ObservedObject var homeNetworkService: HomeNetworkService
+    @ObservedObject var whoopHeartRateClient: WhoopHeartRateClient
     let onPause: (TimeInterval) -> Void
     let onResume: () -> Void
 
@@ -1460,9 +1476,13 @@ struct SettingsView: View {
     @State private var pauseMinutes: Double = 180
 
     init(settings: AppSettings, runtime: RuntimeState,
+         homeNetworkService: HomeNetworkService,
+         whoopHeartRateClient: WhoopHeartRateClient,
          onPause: @escaping (TimeInterval) -> Void, onResume: @escaping () -> Void) {
         self.settings = settings
         self.runtime = runtime
+        self.homeNetworkService = homeNetworkService
+        self.whoopHeartRateClient = whoopHeartRateClient
         self.onPause = onPause
         self.onResume = onResume
         _draft = State(initialValue: SettingsSnapshot(from: settings))
@@ -1479,6 +1499,8 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     pauseCard
+
+                    exerciseSetupCard
 
                     SettingsSection(title: "Session") {
                         MinutesStepper(
@@ -1618,6 +1640,38 @@ struct SettingsView: View {
 
     private static func formatPause(_ minutes: Double) -> String {
         minutes < 60 ? "\(Int(minutes)) minutes" : (minutes == 60 ? "1 hour" : "\(Int(minutes / 60)) hours")
+    }
+
+    private var exerciseSetupCard: some View {
+        SettingsSection(title: "Exercise setup") {
+            Toggle("Offer exercise breaks at home", isOn: $draft.exerciseEnabled)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(homeNetworkService.status.statusText)
+                Text(whoopHeartRateClient.statusText)
+                if whoopHeartRateClient.hasBinding {
+                    Text("A WHOOP is bound to this Mac")
+                }
+            }
+            .font(.system(size: 12, weight: .regular, design: .rounded))
+            .foregroundColor(Palette.suiGray)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack {
+                Button("Check setup") {
+                    homeNetworkService.requestAccessFromSettings()
+                    whoopHeartRateClient.startSettingsBinding()
+                }
+                .buttonStyle(.borderedProminent)
+
+                if whoopHeartRateClient.hasBinding {
+                    Button("Forget WHOOP") {
+                        whoopHeartRateClient.forgetBinding()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
     }
 
     private func save() {
@@ -1766,9 +1820,13 @@ class SoBreakController: NSObject {
     private var statusItem: NSStatusItem!
     private var overlayController = OverlayWindowController()
     private let settings = AppSettings.shared
+    private let homeNetworkService = HomeNetworkService()
+    private let whoopHeartRateClient = WhoopHeartRateClient()
     private lazy var settingsWindowController = SettingsWindowController(
         settings: settings,
         runtime: runtimeState,
+        homeNetworkService: homeNetworkService,
+        whoopHeartRateClient: whoopHeartRateClient,
         onPause: { [weak self] duration in self?.pause(for: duration) },
         onResume: { [weak self] in self?.resumeFromPause() }
     )
@@ -2078,6 +2136,12 @@ class SoBreakController: NSObject {
     @objc private func showSettings() {
         settingsWindowController.show()
     }
+
+    #if DEBUG
+    func showSettingsForDebugVerification() {
+        settingsWindowController.show()
+    }
+    #endif
 
     private func settingsDidChange() {
         if settings.mediaDeferralEnabled == false, phase == .alertPending {
@@ -2997,6 +3061,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller.start()
+        #if DEBUG
+        if CommandLine.arguments.contains("--show-settings") {
+            DispatchQueue.main.async { [controller] in
+                controller.showSettingsForDebugVerification()
+            }
+        }
+        #endif
     }
 }
 

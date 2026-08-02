@@ -1,4 +1,8 @@
 import Foundation
+import Combine
+import CoreBluetooth
+import CoreLocation
+import CoreWLAN
 
 /// Immutable inputs used to decide whether a due break may offer exercise and
 /// to snapshot the prescription for an active session.
@@ -197,5 +201,893 @@ struct ExerciseProgressAccumulator {
             isComplete: isComplete,
             didComplete: didComplete
         )
+    }
+}
+
+// MARK: - Platform-independent WHOOP contracts
+
+enum HeartRateMeasurementParser {
+    static func parse(_ data: Data) -> Int? {
+        guard let flags = data.first else { return nil }
+        if flags & 0x01 == 0 {
+            guard data.count >= 2 else { return nil }
+            return Int(data[data.startIndex + 1])
+        }
+
+        guard data.count >= 3 else { return nil }
+        let low = UInt16(data[data.startIndex + 1])
+        let high = UInt16(data[data.startIndex + 2]) << 8
+        return Int(low | high)
+    }
+}
+
+enum WhoopTiming {
+    static let scanTimeout: TimeInterval = 5
+    static let firstSampleTimeout: TimeInterval = 10
+    static let reconnectWindow: TimeInterval = 15
+    static let readyLease: TimeInterval = 120
+}
+
+enum WhoopOperationKind: Equatable {
+    case settingsBinding
+    case preflight
+}
+
+enum WhoopFailure: Equatable, CustomStringConvertible {
+    case boundPeripheralUnavailable
+    case poweredOff
+    case unsupported
+    case unauthorised
+    case bluetoothUnavailable
+    case scanTimedOut
+    case firstSampleTimedOut
+    case connectionFailed
+    case serviceDiscoveryFailed
+    case characteristicDiscoveryFailed
+    case subscriptionFailed
+    case disconnected
+    case reconnectExhausted
+    case reconnectWindowExpired
+    case readyLeaseExpired
+
+    var description: String {
+        switch self {
+        case .boundPeripheralUnavailable: return "No bound WHOOP"
+        case .poweredOff: return "Bluetooth is off"
+        case .unsupported: return "Bluetooth is unsupported"
+        case .unauthorised: return "Bluetooth permission is not allowed"
+        case .bluetoothUnavailable: return "Bluetooth is not ready"
+        case .scanTimedOut: return "WHOOP scan timed out"
+        case .firstSampleTimedOut: return "No heart-rate sample arrived"
+        case .connectionFailed: return "WHOOP connection failed"
+        case .serviceDiscoveryFailed: return "Heart Rate Service was not found"
+        case .characteristicDiscoveryFailed: return "Heart Rate Measurement was not found"
+        case .subscriptionFailed: return "Heart-rate notifications could not start"
+        case .disconnected: return "WHOOP disconnected"
+        case .reconnectExhausted: return "WHOOP reconnect attempts were exhausted"
+        case .reconnectWindowExpired: return "WHOOP reconnect window expired"
+        case .readyLeaseExpired: return "WHOOP setup connection expired"
+        }
+    }
+}
+
+enum WhoopOperationState: Equatable {
+    case idle
+    case waitingForBluetooth
+    case retrievingBoundPeripheral
+    case scanning
+    case connecting
+    case discoveringService
+    case discoveringCharacteristic
+    case subscribing
+    case waitingForFirstSample
+    case ready(bpm: Int)
+    case streaming(bpm: Int)
+    case reconnecting(attempt: Int)
+    case failed(WhoopFailure)
+
+    var statusText: String {
+        switch self {
+        case .idle: return "Not checked"
+        case .waitingForBluetooth: return "Checking Bluetooth…"
+        case .retrievingBoundPeripheral: return "Finding bound WHOOP…"
+        case .scanning: return "Looking for WHOOP…"
+        case .connecting: return "Connecting to WHOOP…"
+        case .discoveringService, .discoveringCharacteristic: return "Checking WHOOP heart-rate service…"
+        case .subscribing, .waitingForFirstSample: return "Waiting for live heart rate…"
+        case .ready(let bpm): return "WHOOP ready · \(bpm) BPM"
+        case .streaming(let bpm): return "WHOOP connected · \(bpm) BPM"
+        case .reconnecting(let attempt): return "Reconnecting to WHOOP (\(attempt)/2)…"
+        case .failed(let failure): return failure.description
+        }
+    }
+}
+
+enum WhoopOperationEvent: Equatable {
+    case bluetoothReady
+    case bluetoothUnavailable(WhoopFailure)
+    case scanStarted
+    case candidateDiscovered(isWhoop: Bool, matchesBoundIdentifier: Bool)
+    case connected
+    case heartRateServiceDiscovered
+    case measurementCharacteristicDiscovered
+    case subscribed
+    case sample(Int)
+    case exerciseActivated
+    case disconnected
+    case reconnectAttemptFailed
+    case reconnectSetupFailed
+    case reconnectDisconnectCompleted
+    case reconnectWindowExpired
+    case scanTimedOut
+    case firstSampleTimedOut
+    case connectionFailed
+    case serviceDiscoveryFailed
+    case characteristicDiscoveryFailed
+    case subscriptionFailed
+    case readyLeaseExpired
+}
+
+struct WhoopOperationStateMachine {
+    private(set) var generation = 0
+    private(set) var state: WhoopOperationState = .idle
+    private(set) var shouldPersistBinding = false
+    private var kind: WhoopOperationKind?
+    private var exerciseIsActive = false
+    private var reconnectAttempt = 0
+    private var bindingPersistenceEmitted = false
+
+    var isExerciseActive: Bool { exerciseIsActive }
+    private(set) var isAwaitingReconnectDisconnect = false
+
+    mutating func start(_ kind: WhoopOperationKind, hasBoundPeripheral: Bool) -> Int {
+        generation &+= 1
+        self.kind = kind
+        shouldPersistBinding = false
+        bindingPersistenceEmitted = false
+        exerciseIsActive = false
+        reconnectAttempt = 0
+        isAwaitingReconnectDisconnect = false
+        if kind == .preflight && !hasBoundPeripheral {
+            state = .failed(.boundPeripheralUnavailable)
+        } else {
+            state = .waitingForBluetooth
+        }
+        return generation
+    }
+
+    mutating func cancel() {
+        generation &+= 1
+        kind = nil
+        shouldPersistBinding = false
+        bindingPersistenceEmitted = false
+        exerciseIsActive = false
+        reconnectAttempt = 0
+        isAwaitingReconnectDisconnect = false
+        state = .idle
+    }
+
+    mutating func invalidateGeneration() {
+        generation &+= 1
+    }
+
+    mutating func consumeBindingPersistence() -> Bool {
+        let shouldPersist = shouldPersistBinding
+        shouldPersistBinding = false
+        if shouldPersist { bindingPersistenceEmitted = true }
+        return shouldPersist
+    }
+
+    mutating func selectCandidate(
+        isWhoop: Bool,
+        matchesBoundIdentifier: Bool,
+        generation eventGeneration: Int
+    ) -> Bool {
+        guard eventGeneration == generation else { return false }
+        switch state {
+        case .scanning, .retrievingBoundPeripheral:
+            break
+        default:
+            return false
+        }
+
+        let accepted = kind == .settingsBinding ? isWhoop : matchesBoundIdentifier
+        guard accepted else { return false }
+        state = .connecting
+        return true
+    }
+
+    mutating func handle(_ event: WhoopOperationEvent, generation eventGeneration: Int) {
+        guard eventGeneration == generation else { return }
+
+        switch event {
+        case .bluetoothUnavailable(let failure):
+            isAwaitingReconnectDisconnect = false
+            state = .failed(failure)
+        case .scanTimedOut:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.scanTimedOut)
+        case .firstSampleTimedOut:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.firstSampleTimedOut)
+        case .connectionFailed:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.connectionFailed)
+        case .serviceDiscoveryFailed:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.serviceDiscoveryFailed)
+        case .characteristicDiscoveryFailed:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.characteristicDiscoveryFailed)
+        case .subscriptionFailed:
+            isAwaitingReconnectDisconnect = false
+            state = .failed(.subscriptionFailed)
+        case .reconnectWindowExpired:
+            if exerciseIsActive {
+                isAwaitingReconnectDisconnect = false
+                state = .failed(.reconnectWindowExpired)
+            }
+        case .readyLeaseExpired:
+            if case .ready = state { state = .failed(.readyLeaseExpired) }
+        case .bluetoothReady:
+            state = kind == .settingsBinding ? .scanning : .retrievingBoundPeripheral
+        case .scanStarted:
+            state = .scanning
+        case .candidateDiscovered(let isWhoop, let matchesBoundIdentifier):
+            _ = selectCandidate(
+                isWhoop: isWhoop,
+                matchesBoundIdentifier: matchesBoundIdentifier,
+                generation: eventGeneration
+            )
+        case .connected:
+            state = .discoveringService
+        case .heartRateServiceDiscovered:
+            state = .discoveringCharacteristic
+        case .measurementCharacteristicDiscovered:
+            state = .subscribing
+        case .subscribed:
+            state = .waitingForFirstSample
+        case .sample(let bpm):
+            switch state {
+            case .waitingForFirstSample, .ready, .streaming, .reconnecting:
+                break
+            default:
+                return
+            }
+            guard bpm > 0 else { return }
+            if kind == .settingsBinding, !bindingPersistenceEmitted {
+                shouldPersistBinding = true
+            }
+            isAwaitingReconnectDisconnect = false
+            state = exerciseIsActive ? .streaming(bpm: bpm) : .ready(bpm: bpm)
+        case .exerciseActivated:
+            guard case .ready(let bpm) = state else { return }
+            exerciseIsActive = true
+            state = .streaming(bpm: bpm)
+        case .disconnected:
+            guard exerciseIsActive else {
+                state = .failed(.disconnected)
+                return
+            }
+            reconnectAttempt = 1
+            isAwaitingReconnectDisconnect = false
+            state = .reconnecting(attempt: reconnectAttempt)
+        case .reconnectAttemptFailed:
+            guard exerciseIsActive, reconnectAttempt > 0 else {
+                isAwaitingReconnectDisconnect = false
+                state = .failed(.connectionFailed)
+                return
+            }
+            isAwaitingReconnectDisconnect = false
+            if reconnectAttempt < 2 {
+                reconnectAttempt += 1
+                state = .reconnecting(attempt: reconnectAttempt)
+            } else {
+                state = .failed(.reconnectExhausted)
+            }
+        case .reconnectSetupFailed:
+            guard exerciseIsActive, reconnectAttempt > 0 else {
+                isAwaitingReconnectDisconnect = false
+                state = .failed(.connectionFailed)
+                return
+            }
+            if reconnectAttempt < 2 {
+                reconnectAttempt += 1
+                isAwaitingReconnectDisconnect = true
+                state = .reconnecting(attempt: reconnectAttempt)
+            } else {
+                isAwaitingReconnectDisconnect = false
+                state = .failed(.reconnectExhausted)
+            }
+        case .reconnectDisconnectCompleted:
+            guard isAwaitingReconnectDisconnect else { return }
+            isAwaitingReconnectDisconnect = false
+            state = .reconnecting(attempt: reconnectAttempt)
+        }
+    }
+}
+
+// MARK: - Current-network permission and lookup
+
+enum LocationPermissionState: Equatable {
+    case notDetermined
+    case denied
+    case restricted
+    case authorised
+}
+
+enum HomeNetworkAccessPolicy {
+    static func mayReadCurrentSSID(permission: LocationPermissionState) -> Bool {
+        permission == .authorised
+    }
+
+    static func shouldRequestPermissionFromSettings(permission: LocationPermissionState) -> Bool {
+        permission == .notDetermined
+    }
+
+    static func status(
+        permission: LocationPermissionState,
+        currentSSID: String?
+    ) -> HomeNetworkStatus {
+        switch permission {
+        case .notDetermined: return .needsPermission
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .authorised:
+            guard let currentSSID, !currentSSID.isEmpty else { return .unavailable }
+            return .available(ssid: currentSSID)
+        }
+    }
+}
+
+enum HomeNetworkStatus: Equatable {
+    case notChecked
+    case needsPermission
+    case denied
+    case restricted
+    case unavailable
+    case available(ssid: String)
+
+    var statusText: String {
+        switch self {
+        case .notChecked: return "Home network not checked"
+        case .needsPermission: return "Location permission is needed to check the current Wi-Fi network"
+        case .denied: return "Location permission is denied"
+        case .restricted: return "Location permission is restricted"
+        case .unavailable: return "Current Wi-Fi network is unavailable"
+        case .available(let ssid): return "Current Wi-Fi: \(ssid)"
+        }
+    }
+}
+
+final class HomeNetworkService: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var status: HomeNetworkStatus = .notChecked
+
+    private let locationManager: CLLocationManager
+    private let currentSSID: () -> String?
+
+    override convenience init() {
+        self.init(
+            locationManager: CLLocationManager(),
+            currentSSID: { CWWiFiClient.shared().interface()?.ssid() }
+        )
+    }
+
+    init(locationManager: CLLocationManager, currentSSID: @escaping () -> String?) {
+        self.locationManager = locationManager
+        self.currentSSID = currentSSID
+        super.init()
+        locationManager.delegate = self
+    }
+
+    var permission: LocationPermissionState {
+        Self.permissionState(for: locationManager.authorizationStatus)
+    }
+
+    /// Safe for eligibility checks: this never requests permission and reads
+    /// only the associated interface after an existing grant is confirmed.
+    @discardableResult
+    func refreshWithoutPrompt() -> String? {
+        let permission = permission
+        let ssid = HomeNetworkAccessPolicy.mayReadCurrentSSID(permission: permission)
+            ? currentSSID()
+            : nil
+        let newStatus = HomeNetworkAccessPolicy.status(permission: permission, currentSSID: ssid)
+        if status != newStatus { status = newStatus }
+        guard case .available(let currentSSID) = newStatus else { return nil }
+        return currentSSID
+    }
+
+    /// Called only by the foreground Settings action.
+    func requestAccessFromSettings() {
+        if HomeNetworkAccessPolicy.shouldRequestPermissionFromSettings(permission: permission) {
+            status = .needsPermission
+            locationManager.requestWhenInUseAuthorization()
+        } else {
+            _ = refreshWithoutPrompt()
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        _ = refreshWithoutPrompt()
+    }
+
+    private static func permissionState(for status: CLAuthorizationStatus) -> LocationPermissionState {
+        switch status {
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .authorizedAlways, .authorizedWhenInUse: return .authorised
+        @unknown default: return .restricted
+        }
+    }
+}
+
+// MARK: - Injectable monotonic timers
+
+protocol WhoopScheduledTask: AnyObject {
+    func cancel()
+}
+
+protocol WhoopScheduling: AnyObject {
+    var now: TimeInterval { get }
+    func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> WhoopScheduledTask
+}
+
+extension DispatchWorkItem: WhoopScheduledTask {}
+
+final class MainQueueWhoopScheduler: WhoopScheduling {
+    var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> WhoopScheduledTask {
+        let item = DispatchWorkItem(block: action)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        return item
+    }
+}
+
+// MARK: - Standard Heart Rate Service client
+
+final class WhoopHeartRateClient: NSObject, ObservableObject {
+    static let heartRateServiceUUID = CBUUID(string: "180D")
+    static let measurementCharacteristicUUID = CBUUID(string: "2A37")
+
+    #if DEBUG
+    private static let bindingKey = "debug.exercise.whoop.boundPeripheralIdentifier"
+    #else
+    private static let bindingKey = "exercise.whoop.boundPeripheralIdentifier"
+    #endif
+
+    @Published private(set) var state: WhoopOperationState = .idle
+    @Published private(set) var boundIdentifier: UUID?
+
+    private let defaults: UserDefaults
+    private let scheduler: WhoopScheduling
+    private var stateMachine = WhoopOperationStateMachine()
+    private var operation: WhoopOperationKind?
+    private var central: CBCentralManager?
+    private var activePeripheral: CBPeripheral?
+    private var measurementCharacteristic: CBCharacteristic?
+    private var scanTask: WhoopScheduledTask?
+    private var firstSampleTask: WhoopScheduledTask?
+    private var readyLeaseTask: WhoopScheduledTask?
+    private var reconnectWindowTask: WhoopScheduledTask?
+    private var reconnectStartedAt: TimeInterval?
+
+    override convenience init() {
+        self.init(defaults: .standard, scheduler: MainQueueWhoopScheduler())
+    }
+
+    init(defaults: UserDefaults, scheduler: WhoopScheduling) {
+        self.defaults = defaults
+        self.scheduler = scheduler
+        self.boundIdentifier = defaults.string(forKey: Self.bindingKey).flatMap(UUID.init(uuidString:))
+        super.init()
+    }
+
+    var statusText: String { state.statusText }
+    var hasBinding: Bool { boundIdentifier != nil }
+
+    /// Explicit Settings-only entry point. Constructing the central manager
+    /// here is what may prompt for Bluetooth access.
+    func startSettingsBinding() {
+        begin(.settingsBinding)
+    }
+
+    /// Due-alert code may call this only after all non-Bluetooth eligibility
+    /// checks pass. It refuses to construct a manager without an existing
+    /// Bluetooth grant and never name-binds a replacement.
+    func startPreflight() {
+        guard boundIdentifier != nil else {
+            publishImmediateFailure(.boundPeripheralUnavailable, kind: .preflight)
+            return
+        }
+        guard CBCentralManager.authorization == .allowedAlways else {
+            publishImmediateFailure(.unauthorised, kind: .preflight)
+            return
+        }
+        begin(.preflight)
+    }
+
+    func beginExerciseStreaming() {
+        guard let generation = activeGeneration else { return }
+        readyLeaseTask?.cancel()
+        readyLeaseTask = nil
+        stateMachine.handle(.exerciseActivated, generation: generation)
+        publishState()
+    }
+
+    func cancel() {
+        stateMachine.cancel()
+        publishState()
+        operation = nil
+        stopPlatformResources()
+    }
+
+    func forgetBinding() {
+        cancel()
+        defaults.removeObject(forKey: Self.bindingKey)
+        boundIdentifier = nil
+    }
+
+    private var activeGeneration: Int? {
+        guard operation != nil else { return nil }
+        return stateMachine.generation
+    }
+
+    private func begin(_ kind: WhoopOperationKind) {
+        cancel()
+        operation = kind
+        let generation = stateMachine.start(kind, hasBoundPeripheral: boundIdentifier != nil)
+        publishState()
+        guard case .failed = state else {
+            firstSampleTask = scheduler.schedule(after: WhoopTiming.firstSampleTimeout) { [weak self] in
+                self?.firstSampleTimedOut(generation: generation)
+            }
+            central = CBCentralManager(
+                delegate: self,
+                queue: .main,
+                options: [CBCentralManagerOptionShowPowerAlertKey: false]
+            )
+            return
+        }
+        operation = nil
+    }
+
+    private func publishImmediateFailure(_ failure: WhoopFailure, kind: WhoopOperationKind) {
+        cancel()
+        operation = kind
+        let generation = stateMachine.start(kind, hasBoundPeripheral: boundIdentifier != nil)
+        stateMachine.handle(.bluetoothUnavailable(failure), generation: generation)
+        stateMachine.invalidateGeneration()
+        publishState()
+        operation = nil
+    }
+
+    private func publishState() {
+        let newState = stateMachine.state
+        if state != newState { state = newState }
+    }
+
+    private func startScan(generation: Int) {
+        guard generation == activeGeneration, let central else { return }
+        stateMachine.handle(.scanStarted, generation: generation)
+        publishState()
+        central.scanForPeripherals(withServices: [Self.heartRateServiceUUID], options: nil)
+        scanTask?.cancel()
+        scanTask = scheduler.schedule(after: WhoopTiming.scanTimeout) { [weak self] in
+            self?.scanTimedOut(generation: generation)
+        }
+    }
+
+    private func locateBoundPeripheral(generation: Int) {
+        guard generation == activeGeneration, let central, let boundIdentifier else { return }
+        if let peripheral = central.retrievePeripherals(withIdentifiers: [boundIdentifier]).first {
+            accept(peripheral, isWhoop: true, matchesBoundIdentifier: true, generation: generation)
+            return
+        }
+        if let peripheral = central.retrieveConnectedPeripherals(withServices: [Self.heartRateServiceUUID])
+            .first(where: { $0.identifier == boundIdentifier }) {
+            accept(peripheral, isWhoop: true, matchesBoundIdentifier: true, generation: generation)
+            return
+        }
+        startScan(generation: generation)
+    }
+
+    private func accept(
+        _ peripheral: CBPeripheral,
+        isWhoop: Bool,
+        matchesBoundIdentifier: Bool,
+        generation: Int
+    ) {
+        guard generation == activeGeneration, let central, activePeripheral == nil else { return }
+        guard stateMachine.selectCandidate(
+            isWhoop: isWhoop,
+            matchesBoundIdentifier: matchesBoundIdentifier,
+            generation: generation
+        ) else { return }
+        publishState()
+        central.stopScan()
+        scanTask?.cancel()
+        scanTask = nil
+        activePeripheral = peripheral
+        peripheral.delegate = self
+        central.connect(peripheral, options: nil)
+    }
+
+    private func completeWithFailure(_ event: WhoopOperationEvent, generation: Int) {
+        guard generation == activeGeneration else { return }
+        stateMachine.handle(event, generation: generation)
+        stateMachine.invalidateGeneration()
+        publishState()
+        operation = nil
+        stopPlatformResources()
+    }
+
+    private func scanTimedOut(generation: Int) {
+        guard generation == activeGeneration, case .scanning = state else { return }
+        completeWithFailure(.scanTimedOut, generation: generation)
+    }
+
+    private func firstSampleTimedOut(generation: Int) {
+        guard generation == activeGeneration else { return }
+        switch state {
+        case .ready, .streaming, .failed, .idle:
+            return
+        default:
+            completeWithFailure(.firstSampleTimedOut, generation: generation)
+        }
+    }
+
+    private func startReadyLease(generation: Int) {
+        guard readyLeaseTask == nil else { return }
+        readyLeaseTask = scheduler.schedule(after: WhoopTiming.readyLease) { [weak self] in
+            guard let self, generation == self.activeGeneration else { return }
+            self.completeWithFailure(.readyLeaseExpired, generation: generation)
+        }
+    }
+
+    private func startReconnectWindow(generation: Int) {
+        guard reconnectStartedAt == nil else { return }
+        reconnectStartedAt = scheduler.now
+        reconnectWindowTask = scheduler.schedule(after: WhoopTiming.reconnectWindow) { [weak self] in
+            guard let self, generation == self.activeGeneration else { return }
+            self.completeWithFailure(.reconnectWindowExpired, generation: generation)
+        }
+    }
+
+    private func reconnect(generation: Int) {
+        guard generation == activeGeneration,
+              let central,
+              let activePeripheral,
+              reconnectStartedAt.map({ scheduler.now - $0 < WhoopTiming.reconnectWindow }) == true else {
+            completeWithFailure(.reconnectWindowExpired, generation: generation)
+            return
+        }
+        central.connect(activePeripheral, options: nil)
+    }
+
+    private func reconnectAttemptFailed(generation: Int) {
+        guard generation == activeGeneration else { return }
+        stateMachine.handle(.reconnectAttemptFailed, generation: generation)
+        publishState()
+        if case .reconnecting = state {
+            reconnect(generation: generation)
+        } else {
+            stateMachine.invalidateGeneration()
+            operation = nil
+            stopPlatformResources()
+        }
+    }
+
+    private func failSetupOrScheduleReconnect(_ event: WhoopOperationEvent, generation: Int) {
+        guard stateMachine.isExerciseActive, reconnectStartedAt != nil else {
+            completeWithFailure(event, generation: generation)
+            return
+        }
+
+        stateMachine.handle(.reconnectSetupFailed, generation: generation)
+        publishState()
+        guard stateMachine.isAwaitingReconnectDisconnect,
+              let central,
+              let activePeripheral else {
+            stateMachine.invalidateGeneration()
+            operation = nil
+            stopPlatformResources()
+            return
+        }
+
+        if let characteristic = measurementCharacteristic, characteristic.isNotifying {
+            activePeripheral.setNotifyValue(false, for: characteristic)
+        }
+        measurementCharacteristic = nil
+        central.cancelPeripheralConnection(activePeripheral)
+    }
+
+    private func stopPlatformResources() {
+        scanTask?.cancel()
+        firstSampleTask?.cancel()
+        readyLeaseTask?.cancel()
+        reconnectWindowTask?.cancel()
+        scanTask = nil
+        firstSampleTask = nil
+        readyLeaseTask = nil
+        reconnectWindowTask = nil
+        reconnectStartedAt = nil
+
+        central?.stopScan()
+        if let peripheral = activePeripheral, let characteristic = measurementCharacteristic,
+           characteristic.isNotifying {
+            peripheral.setNotifyValue(false, for: characteristic)
+        }
+        if let peripheral = activePeripheral {
+            central?.cancelPeripheralConnection(peripheral)
+        }
+        activePeripheral?.delegate = nil
+        measurementCharacteristic = nil
+        activePeripheral = nil
+        central?.delegate = nil
+        central = nil
+    }
+
+    private static func isWhoop(_ peripheral: CBPeripheral, advertisementData: [String: Any]) -> Bool {
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        return [peripheral.name, advertisedName]
+            .compactMap { $0?.uppercased() }
+            .contains { $0.contains("WHOOP") }
+    }
+}
+
+extension WhoopHeartRateClient: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard central === self.central, let generation = activeGeneration else { return }
+        switch central.state {
+        case .poweredOn:
+            stateMachine.handle(.bluetoothReady, generation: generation)
+            publishState()
+            if operation == .settingsBinding {
+                startScan(generation: generation)
+            } else {
+                locateBoundPeripheral(generation: generation)
+            }
+        case .poweredOff:
+            completeWithFailure(.bluetoothUnavailable(.poweredOff), generation: generation)
+        case .unsupported:
+            completeWithFailure(.bluetoothUnavailable(.unsupported), generation: generation)
+        case .unauthorized:
+            completeWithFailure(.bluetoothUnavailable(.unauthorised), generation: generation)
+        case .resetting, .unknown:
+            completeWithFailure(.bluetoothUnavailable(.bluetoothUnavailable), generation: generation)
+        @unknown default:
+            completeWithFailure(.bluetoothUnavailable(.bluetoothUnavailable), generation: generation)
+        }
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        guard central === self.central, let generation = activeGeneration else { return }
+        let isWhoop = Self.isWhoop(peripheral, advertisementData: advertisementData)
+        let matchesBoundIdentifier = peripheral.identifier == boundIdentifier
+        accept(
+            peripheral,
+            isWhoop: isWhoop,
+            matchesBoundIdentifier: matchesBoundIdentifier,
+            generation: generation
+        )
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard central === self.central, peripheral === activePeripheral,
+              let generation = activeGeneration else { return }
+        stateMachine.handle(.connected, generation: generation)
+        publishState()
+        peripheral.discoverServices([Self.heartRateServiceUUID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard central === self.central, peripheral === activePeripheral,
+              let generation = activeGeneration else { return }
+        if case .reconnecting = state {
+            reconnectAttemptFailed(generation: generation)
+        } else {
+            completeWithFailure(.connectionFailed, generation: generation)
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard central === self.central, peripheral === activePeripheral,
+              let generation = activeGeneration else { return }
+        if stateMachine.isAwaitingReconnectDisconnect {
+            stateMachine.handle(.reconnectDisconnectCompleted, generation: generation)
+            publishState()
+            reconnect(generation: generation)
+            return
+        }
+        if reconnectStartedAt != nil {
+            reconnectAttemptFailed(generation: generation)
+            return
+        }
+        guard stateMachine.isExerciseActive else {
+            completeWithFailure(.disconnected, generation: generation)
+            return
+        }
+        stateMachine.handle(.disconnected, generation: generation)
+        publishState()
+        if case .reconnecting = state {
+            measurementCharacteristic = nil
+            startReconnectWindow(generation: generation)
+            reconnect(generation: generation)
+        } else {
+            operation = nil
+            stopPlatformResources()
+        }
+    }
+}
+
+extension WhoopHeartRateClient: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === activePeripheral, let generation = activeGeneration else { return }
+        guard error == nil,
+              let service = peripheral.services?.first(where: { $0.uuid == Self.heartRateServiceUUID }) else {
+            failSetupOrScheduleReconnect(.serviceDiscoveryFailed, generation: generation)
+            return
+        }
+        stateMachine.handle(.heartRateServiceDiscovered, generation: generation)
+        publishState()
+        peripheral.discoverCharacteristics([Self.measurementCharacteristicUUID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === activePeripheral, let generation = activeGeneration else { return }
+        guard error == nil,
+              let characteristic = service.characteristics?.first(where: {
+                  $0.uuid == Self.measurementCharacteristicUUID
+              }) else {
+            failSetupOrScheduleReconnect(.characteristicDiscoveryFailed, generation: generation)
+            return
+        }
+        measurementCharacteristic = characteristic
+        stateMachine.handle(.measurementCharacteristicDiscovered, generation: generation)
+        publishState()
+        peripheral.setNotifyValue(true, for: characteristic)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === activePeripheral, characteristic === measurementCharacteristic,
+              let generation = activeGeneration else { return }
+        guard error == nil, characteristic.isNotifying else {
+            failSetupOrScheduleReconnect(.subscriptionFailed, generation: generation)
+            return
+        }
+        stateMachine.handle(.subscribed, generation: generation)
+        publishState()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === activePeripheral, characteristic === measurementCharacteristic,
+              let generation = activeGeneration, error == nil,
+              let value = characteristic.value,
+              let bpm = HeartRateMeasurementParser.parse(value) else { return }
+
+        firstSampleTask?.cancel()
+        firstSampleTask = nil
+        let wasBinding = operation == .settingsBinding
+        stateMachine.handle(.sample(bpm), generation: generation)
+        if wasBinding, stateMachine.consumeBindingPersistence() {
+            defaults.set(peripheral.identifier.uuidString, forKey: Self.bindingKey)
+            boundIdentifier = peripheral.identifier
+        }
+        publishState()
+        if case .ready = state {
+            startReadyLease(generation: generation)
+        } else if case .streaming = state {
+            reconnectWindowTask?.cancel()
+            reconnectWindowTask = nil
+            reconnectStartedAt = nil
+        }
     }
 }

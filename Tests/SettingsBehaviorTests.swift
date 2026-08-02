@@ -29,6 +29,35 @@ func isolatedDefaults() -> UserDefaults {
     return defaults
 }
 
+final class FakeWhoopScheduledTask: WhoopScheduledTask {
+    var isCancelled = false
+    func cancel() { isCancelled = true }
+}
+
+final class FakeWhoopScheduler: WhoopScheduling {
+    struct Entry {
+        let deadline: TimeInterval
+        let task: FakeWhoopScheduledTask
+        let action: () -> Void
+    }
+
+    private(set) var now: TimeInterval = 0
+    private var entries: [Entry] = []
+
+    func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> WhoopScheduledTask {
+        let task = FakeWhoopScheduledTask()
+        entries.append(Entry(deadline: now + delay, task: task, action: action))
+        return task
+    }
+
+    func advance(by interval: TimeInterval) {
+        now += interval
+        let due = entries.filter { $0.deadline <= now }
+        entries.removeAll { $0.deadline <= now }
+        due.filter { !$0.task.isCancelled }.forEach { $0.action() }
+    }
+}
+
 @main
 struct SettingsBehaviorTestRunner {
     static func main() {
@@ -48,6 +77,14 @@ struct SettingsBehaviorTestRunner {
             ("exercise ledger persists and follows the local day", testExerciseLedger),
             ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
             ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
+            ("heart-rate payloads parse both standard formats", testHeartRateParser),
+            ("WHOOP setup state machine binds only after a valid sample", testWhoopBindingStateMachine),
+            ("WHOOP candidate selection is one shot", testWhoopCandidateSelectionIsOneShot),
+            ("WHOOP state machine fails distinctly and ignores stale generations", testWhoopFailureAndCancellationStateMachine),
+            ("WHOOP reconnect and ready lease are bounded", testWhoopReconnectAndLeaseStateMachine),
+            ("WHOOP post-connect setup failure waits for disconnect", testWhoopReconnectSetupFailure),
+            ("WHOOP timer seam is monotonic and cancellable", testWhoopScheduler),
+            ("SSID access is explicit and fail closed", testSSIDAccessPolicy),
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
@@ -352,6 +389,208 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(repeated.didComplete, false, "Completion cannot be emitted twice")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12), true, "Two-second sample is fresh")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12.001), false, "Older sample is stale")
+    }
+
+    static func testHeartRateParser() throws {
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x00, 72])), 72, "8-bit BPM parses")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x01, 0x2C, 0x01])), 300, "16-bit little-endian BPM parses")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x18, 88, 0xAA, 0xBB, 0xCC])), 88, "Optional trailing fields are ignored")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x01, 0x34, 0x12])), 4_660, "Each notification reads its own format bit")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x00, 64])), 64, "A later notification may return to 8-bit")
+        try expectEqual(HeartRateMeasurementParser.parse(Data()), nil, "Empty payload fails")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x00])), nil, "Flags-only payload fails")
+        try expectEqual(HeartRateMeasurementParser.parse(Data([0x01, 0x2C])), nil, "Truncated 16-bit payload fails")
+    }
+
+    static func testWhoopBindingStateMachine() throws {
+        var machine = WhoopOperationStateMachine()
+        let generation = machine.start(.settingsBinding, hasBoundPeripheral: false)
+        try expectEqual(machine.state, .waitingForBluetooth, "Binding waits for Bluetooth state")
+
+        machine.handle(.bluetoothReady, generation: generation)
+        try expectEqual(machine.state, .scanning, "Settings binding scans for a WHOOP")
+        machine.handle(.candidateDiscovered(isWhoop: false, matchesBoundIdentifier: false), generation: generation)
+        try expectEqual(machine.state, .scanning, "A non-WHOOP HRS advertiser is rejected")
+        machine.handle(.candidateDiscovered(isWhoop: true, matchesBoundIdentifier: false), generation: generation)
+        try expectEqual(machine.state, .connecting, "A named WHOOP may be proposed during Settings binding")
+        machine.handle(.connected, generation: generation)
+        machine.handle(.heartRateServiceDiscovered, generation: generation)
+        machine.handle(.measurementCharacteristicDiscovered, generation: generation)
+        machine.handle(.subscribed, generation: generation)
+        try expectEqual(machine.state, .waitingForFirstSample, "Binding is not ready at subscription")
+        try expectEqual(machine.shouldPersistBinding, false, "Binding is not persisted before a valid sample")
+        machine.handle(.sample(72), generation: generation)
+        try expectEqual(machine.state, .ready(bpm: 72), "First valid sample makes setup ready")
+        try expectEqual(machine.shouldPersistBinding, true, "Only a valid sample permits binding persistence")
+        try expectEqual(machine.consumeBindingPersistence(), true, "Binding persistence is emitted once")
+        try expectEqual(machine.consumeBindingPersistence(), false, "Later samples do not rewrite the binding")
+        machine.handle(.sample(73), generation: generation)
+        try expectEqual(machine.consumeBindingPersistence(), false, "A later valid sample does not re-emit persistence")
+
+        var preflight = WhoopOperationStateMachine()
+        _ = preflight.start(.preflight, hasBoundPeripheral: false)
+        try expectEqual(preflight.state, .failed(.boundPeripheralUnavailable), "Preflight fails closed without a binding")
+
+        var boundPreflight = WhoopOperationStateMachine()
+        let preflightGeneration = boundPreflight.start(.preflight, hasBoundPeripheral: true)
+        boundPreflight.handle(.bluetoothReady, generation: preflightGeneration)
+        boundPreflight.handle(.scanStarted, generation: preflightGeneration)
+        boundPreflight.handle(.candidateDiscovered(isWhoop: true, matchesBoundIdentifier: false), generation: preflightGeneration)
+        try expectEqual(boundPreflight.state, .scanning, "Preflight never name-rebinds a different WHOOP")
+        boundPreflight.handle(.candidateDiscovered(isWhoop: false, matchesBoundIdentifier: true), generation: preflightGeneration)
+        try expectEqual(boundPreflight.state, .connecting, "Preflight accepts the exact bound identifier without name matching")
+    }
+
+    static func testWhoopFailureAndCancellationStateMachine() throws {
+        let failures: [(WhoopOperationEvent, WhoopFailure)] = [
+            (.bluetoothUnavailable(.poweredOff), .poweredOff),
+            (.bluetoothUnavailable(.unsupported), .unsupported),
+            (.bluetoothUnavailable(.unauthorised), .unauthorised),
+            (.scanTimedOut, .scanTimedOut),
+            (.firstSampleTimedOut, .firstSampleTimedOut),
+            (.connectionFailed, .connectionFailed),
+            (.serviceDiscoveryFailed, .serviceDiscoveryFailed),
+            (.characteristicDiscoveryFailed, .characteristicDiscoveryFailed),
+            (.subscriptionFailed, .subscriptionFailed),
+        ]
+
+        for (event, failure) in failures {
+            var machine = WhoopOperationStateMachine()
+            let generation = machine.start(.settingsBinding, hasBoundPeripheral: false)
+            machine.handle(event, generation: generation)
+            try expectEqual(machine.state, .failed(failure), "\(failure) remains distinct")
+        }
+
+        var cancelled = WhoopOperationStateMachine()
+        let oldGeneration = cancelled.start(.settingsBinding, hasBoundPeripheral: false)
+        cancelled.cancel()
+        try expectEqual(cancelled.state, .idle, "Cancellation returns to idle")
+        cancelled.handle(.sample(200), generation: oldGeneration)
+        try expectEqual(cancelled.state, .idle, "Late callbacks cannot revive a cancelled operation")
+        try expect(cancelled.generation != oldGeneration, "Cancellation invalidates the generation")
+
+        var failed = WhoopOperationStateMachine()
+        let failedGeneration = failed.start(.settingsBinding, hasBoundPeripheral: false)
+        failed.handle(.scanTimedOut, generation: failedGeneration)
+        failed.invalidateGeneration()
+        failed.handle(.sample(200), generation: failedGeneration)
+        try expectEqual(failed.state, .failed(.scanTimedOut), "Terminal cleanup invalidates late callbacks without hiding the failure")
+    }
+
+    static func testWhoopCandidateSelectionIsOneShot() throws {
+        var machine = WhoopOperationStateMachine()
+        let generation = machine.start(.settingsBinding, hasBoundPeripheral: false)
+        machine.handle(.bluetoothReady, generation: generation)
+
+        try expectEqual(
+            machine.selectCandidate(isWhoop: true, matchesBoundIdentifier: false, generation: generation),
+            true,
+            "The first eligible Settings candidate is selected"
+        )
+        try expectEqual(
+            machine.selectCandidate(isWhoop: true, matchesBoundIdentifier: false, generation: generation),
+            false,
+            "A duplicate eligible discovery cannot replace the selected peripheral"
+        )
+        try expectEqual(machine.state, .connecting, "Duplicate discovery leaves the first connection in progress")
+    }
+
+    static func testWhoopReconnectAndLeaseStateMachine() throws {
+        var machine = WhoopOperationStateMachine()
+        let generation = machine.start(.preflight, hasBoundPeripheral: true)
+        machine.handle(.bluetoothReady, generation: generation)
+        machine.handle(.candidateDiscovered(isWhoop: true, matchesBoundIdentifier: true), generation: generation)
+        machine.handle(.connected, generation: generation)
+        machine.handle(.heartRateServiceDiscovered, generation: generation)
+        machine.handle(.measurementCharacteristicDiscovered, generation: generation)
+        machine.handle(.subscribed, generation: generation)
+        machine.handle(.sample(80), generation: generation)
+        machine.handle(.exerciseActivated, generation: generation)
+        try expectEqual(machine.state, .streaming(bpm: 80), "Ready connection can become an active stream")
+
+        machine.handle(.disconnected, generation: generation)
+        try expectEqual(machine.state, .reconnecting(attempt: 1), "An active disconnect starts reconnect attempt one")
+        machine.handle(.reconnectAttemptFailed, generation: generation)
+        try expectEqual(machine.state, .reconnecting(attempt: 2), "Exactly one second reconnect attempt is allowed")
+        machine.handle(.reconnectAttemptFailed, generation: generation)
+        try expectEqual(machine.state, .failed(.reconnectExhausted), "Two failed attempts terminate")
+
+        var leased = WhoopOperationStateMachine()
+        let leaseGeneration = leased.start(.settingsBinding, hasBoundPeripheral: false)
+        leased.handle(.bluetoothReady, generation: leaseGeneration)
+        leased.handle(.candidateDiscovered(isWhoop: true, matchesBoundIdentifier: false), generation: leaseGeneration)
+        leased.handle(.connected, generation: leaseGeneration)
+        leased.handle(.heartRateServiceDiscovered, generation: leaseGeneration)
+        leased.handle(.measurementCharacteristicDiscovered, generation: leaseGeneration)
+        leased.handle(.subscribed, generation: leaseGeneration)
+        leased.handle(.sample(70), generation: leaseGeneration)
+        leased.handle(.readyLeaseExpired, generation: leaseGeneration)
+        try expectEqual(leased.state, .failed(.readyLeaseExpired), "An unanswered ready connection expires")
+        try expectEqual(WhoopTiming.scanTimeout, 5, "Scan is bounded to five seconds")
+        try expectEqual(WhoopTiming.firstSampleTimeout, 10, "First sample is bounded to ten seconds")
+        try expectEqual(WhoopTiming.reconnectWindow, 15, "Reconnects share one 15-second window")
+        try expectEqual(WhoopTiming.readyLease, 120, "Ready lease is bounded to two minutes")
+    }
+
+    static func testWhoopReconnectSetupFailure() throws {
+        var machine = WhoopOperationStateMachine()
+        let generation = machine.start(.preflight, hasBoundPeripheral: true)
+        machine.handle(.bluetoothReady, generation: generation)
+        _ = machine.selectCandidate(isWhoop: true, matchesBoundIdentifier: true, generation: generation)
+        machine.handle(.connected, generation: generation)
+        machine.handle(.heartRateServiceDiscovered, generation: generation)
+        machine.handle(.measurementCharacteristicDiscovered, generation: generation)
+        machine.handle(.subscribed, generation: generation)
+        machine.handle(.sample(80), generation: generation)
+        machine.handle(.exerciseActivated, generation: generation)
+        machine.handle(.disconnected, generation: generation)
+        try expectEqual(machine.state, .reconnecting(attempt: 1), "Disconnect begins attempt one")
+
+        machine.handle(.connected, generation: generation)
+        machine.handle(.reconnectSetupFailed, generation: generation)
+        try expectEqual(machine.state, .reconnecting(attempt: 2), "Post-connect setup failure reserves attempt two")
+        try expectEqual(machine.isAwaitingReconnectDisconnect, true, "Attempt two waits for cancellation to disconnect attempt one")
+
+        var expiredWhileWaiting = machine
+        expiredWhileWaiting.handle(.reconnectWindowExpired, generation: generation)
+        try expectEqual(expiredWhileWaiting.state, .failed(.reconnectWindowExpired), "The 15-second window still terminates while cancellation is pending")
+        try expectEqual(expiredWhileWaiting.isAwaitingReconnectDisconnect, false, "Window expiry cannot leave a pending reconnect")
+
+        machine.handle(.reconnectDisconnectCompleted, generation: generation)
+        try expectEqual(machine.isAwaitingReconnectDisconnect, false, "Disconnect completion releases attempt two")
+        try expectEqual(machine.state, .reconnecting(attempt: 2), "Attempt two remains the final allowed reconnect")
+
+        machine.handle(.connected, generation: generation)
+        machine.handle(.heartRateServiceDiscovered, generation: generation)
+        machine.handle(.reconnectSetupFailed, generation: generation)
+        try expectEqual(machine.state, .failed(.reconnectExhausted), "A post-connect setup failure on attempt two terminates")
+        try expectEqual(machine.isAwaitingReconnectDisconnect, false, "Exhaustion cannot leave a pending reconnect")
+    }
+
+    static func testWhoopScheduler() throws {
+        let scheduler = FakeWhoopScheduler()
+        var fired: [String] = []
+        let cancelled = scheduler.schedule(after: 5) { fired.append("cancelled") }
+        _ = scheduler.schedule(after: 10) { fired.append("sample") }
+        cancelled.cancel()
+
+        scheduler.advance(by: 5)
+        try expectEqual(fired, [], "Cancelled deadlines do not fire")
+        try expectEqual(scheduler.now, 5, "Scheduler exposes monotonic time")
+        scheduler.advance(by: 5)
+        try expectEqual(fired, ["sample"], "Due deadlines fire once")
+    }
+
+    static func testSSIDAccessPolicy() throws {
+        for permission in [LocationPermissionState.notDetermined, .denied, .restricted] {
+            try expectEqual(HomeNetworkAccessPolicy.mayReadCurrentSSID(permission: permission), false, "\(permission) cannot read SSID")
+        }
+        try expectEqual(HomeNetworkAccessPolicy.mayReadCurrentSSID(permission: .authorised), true, "Authorised lookup may read only the current interface")
+        try expectEqual(HomeNetworkAccessPolicy.shouldRequestPermissionFromSettings(permission: .notDetermined), true, "A Settings action may request permission")
+        try expectEqual(HomeNetworkAccessPolicy.shouldRequestPermissionFromSettings(permission: .denied), false, "Denied permission is reported, not re-prompted")
+        try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: nil), .unavailable, "Authorised but redacted SSID fails closed")
+        try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: ""), .unavailable, "Disconnected Wi-Fi fails closed")
+        try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: "EXAMPLEWIFI"), .available(ssid: "EXAMPLEWIFI"), "Authorised current interface reports its exact SSID")
     }
 
     static func testLaunchDecisionQuickRelaunch() throws {

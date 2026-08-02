@@ -32,10 +32,14 @@ swiftc \
     $DEBUG_FLAG \
     -parse-as-library \
     -O \
+    -target "$(uname -m)-apple-macosx13.0" \
     -framework Cocoa \
     -framework SwiftUI \
     -framework Combine \
     -framework IOKit \
+    -framework CoreBluetooth \
+    -framework CoreWLAN \
+    -framework CoreLocation \
     -o "$MACOS/$APP_NAME" \
     "$SCRIPT_DIR/Sources/WhoopExercise.swift" \
     "$SCRIPT_DIR/Sources/SoBreak.swift"
