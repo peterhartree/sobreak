@@ -37,6 +37,7 @@ swiftc \
     -framework Combine \
     -framework IOKit \
     -o "$MACOS/$APP_NAME" \
+    "$SCRIPT_DIR/Sources/WhoopExercise.swift" \
     "$SCRIPT_DIR/Sources/SoBreak.swift"
 
 # Copy Info.plist

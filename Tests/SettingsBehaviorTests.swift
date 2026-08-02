@@ -41,6 +41,13 @@ struct SettingsBehaviorTestRunner {
             ("lock reset floor clamps to 5 minutes", testLockResetFloor),
             ("weakening classifier flags weakening changes", testWeakeningClassifier),
             ("weakening classifier ignores strengthening changes", testStrengtheningChanges),
+            ("exercise defaults and reset are durable", testExerciseDefaultsAndReset),
+            ("exercise settings persist and sanitise", testExercisePersistenceAndSanitisation),
+            ("exercise settings bypass the weakening gate", testExerciseSettingsBypassGate),
+            ("exercise eligibility uses exact SSID and quota", testExerciseEligibility),
+            ("exercise ledger persists and follows the local day", testExerciseLedger),
+            ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
+            ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
@@ -182,6 +189,169 @@ struct SettingsBehaviorTestRunner {
 
         let unchanged = SettingsGate.weakeningChanges(from: base, to: base)
         try expectEqual(unchanged.count, 0, "No changes, no challenge")
+    }
+
+    static func testExerciseDefaultsAndReset() throws {
+        let settings = AppSettings(defaults: isolatedDefaults())
+        try expectEqual(settings.exerciseEnabled, false, "Exercise is off by default")
+        try expectEqual(settings.exerciseAllowedSSIDs, ["EXAMPLEWIFI"], "Home allow-list default")
+        try expectEqual(settings.exerciseDailyQuota, 4, "Daily quota default")
+        try expectEqual(settings.exerciseTargetBPM, 100, "Target BPM default")
+        try expectEqual(settings.exerciseQualifyingSeconds, 60, "Qualifying duration default")
+
+        settings.exerciseEnabled = true
+        settings.exerciseAllowedSSIDs = ["OTHER"]
+        settings.exerciseDailyQuota = 8
+        settings.exerciseTargetBPM = 140
+        settings.exerciseQualifyingSeconds = 90
+        settings.resetToDefaults()
+
+        try expectEqual(settings.exerciseEnabled, false, "Reset disables exercise")
+        try expectEqual(settings.exerciseAllowedSSIDs, ["EXAMPLEWIFI"], "Reset restores allow-list")
+        try expectEqual(settings.exerciseDailyQuota, 4, "Reset restores quota")
+        try expectEqual(settings.exerciseTargetBPM, 100, "Reset restores target")
+        try expectEqual(settings.exerciseQualifyingSeconds, 60, "Reset restores duration")
+    }
+
+    static func testExercisePersistenceAndSanitisation() throws {
+        let defaults = isolatedDefaults()
+        let settings = AppSettings(defaults: defaults)
+        settings.exerciseEnabled = true
+        settings.exerciseAllowedSSIDs = ["  EXAMPLEWIFI  ", "", "EXAMPLEWIFI", " examplewifi ", "\nOFFICE\t"]
+        settings.exerciseDailyQuota = 7
+        settings.exerciseTargetBPM = 115
+        settings.exerciseQualifyingSeconds = 75
+
+        let reloaded = AppSettings(defaults: defaults)
+        try expectEqual(reloaded.exerciseEnabled, true, "Feature toggle persists")
+        try expectEqual(reloaded.exerciseAllowedSSIDs, ["EXAMPLEWIFI", "examplewifi", "OFFICE"], "Allow-list trims, removes blanks and exact duplicates only")
+        try expectEqual(reloaded.exerciseDailyQuota, 7, "Quota persists")
+        try expectEqual(reloaded.exerciseTargetBPM, 115, "Target persists")
+        try expectEqual(reloaded.exerciseQualifyingSeconds, 75, "Duration persists")
+
+        defaults.set(-500, forKey: "settings.exerciseDailyQuota")
+        defaults.set(Int.max, forKey: "settings.exerciseTargetBPM")
+        defaults.set("corrupt", forKey: "settings.exerciseQualifyingSeconds")
+        defaults.set([" ", "  HOME  ", "HOME"], forKey: "settings.exerciseAllowedSSIDs")
+        let repaired = AppSettings(defaults: defaults)
+        try expectEqual(repaired.exerciseDailyQuota, ExerciseConfiguration.dailyQuotaRange.lowerBound, "Corrupt quota clamps")
+        try expectEqual(repaired.exerciseTargetBPM, ExerciseConfiguration.targetBPMRange.upperBound, "Corrupt BPM clamps")
+        try expectEqual(repaired.exerciseQualifyingSeconds, ExerciseConfiguration.defaultQualifyingSeconds, "Wrong-type duration falls back")
+        try expectEqual(repaired.exerciseAllowedSSIDs, ["HOME"], "Stored allow-list is sanitised")
+
+        let hugeDuration = ExerciseConfiguration(qualifyingDuration: .greatestFiniteMagnitude)
+        try expectEqual(hugeDuration.qualifyingDuration, TimeInterval(ExerciseConfiguration.qualifyingSecondsRange.upperBound), "Huge finite duration clamps without overflowing")
+    }
+
+    static func testExerciseSettingsBypassGate() throws {
+        let settings = AppSettings(defaults: isolatedDefaults())
+        let activeConfiguration = settings.exerciseConfiguration
+        let base = SettingsSnapshot(from: settings)
+        var draft = base
+        draft.exerciseEnabled = true
+        draft.exerciseAllowedSSIDs = ["OTHER"]
+        draft.exerciseDailyQuota = 1
+        draft.exerciseTargetBPM = 180
+        draft.exerciseQualifyingSeconds = 300
+
+        try expectEqual(SettingsGate.weakeningChanges(from: base, to: draft), [], "Exercise-only edits do not invoke the typing gate")
+        draft.apply(to: settings)
+        try expectEqual(activeConfiguration.targetBPM, 100, "In-flight target remains snapshotted")
+        try expectEqual(activeConfiguration.qualifyingDuration, 60, "In-flight duration remains snapshotted")
+        try expectEqual(settings.exerciseConfiguration.targetBPM, 180, "Future session sees new target")
+        try expectEqual(settings.exerciseConfiguration.qualifyingDuration, 300, "Future session sees new duration")
+    }
+
+    static func testExerciseEligibility() throws {
+        let enabled = ExerciseConfiguration(
+            isEnabled: true,
+            allowedSSIDs: ["EXAMPLEWIFI"],
+            dailyQuota: 4,
+            targetBPM: 100,
+            qualifyingDuration: 60
+        )
+        var disabled = enabled
+        disabled.isEnabled = false
+
+        try expectEqual(ExerciseEligibility.isEligible(configuration: disabled, currentSSID: "EXAMPLEWIFI", completedBouts: 0), false, "Disabled feature is ineligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: nil, completedBouts: 0), false, "Missing SSID is ineligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "examplewifi", completedBouts: 0), false, "SSID matching is case-sensitive")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "EXAMPLEWIFI", completedBouts: 4), false, "Exhausted quota is ineligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "EXAMPLEWIFI", completedBouts: 3), true, "Exact allowed SSID below quota is eligible")
+    }
+
+    static func testExerciseLedger() throws {
+        let defaults = isolatedDefaults()
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let instant = utc.date(from: DateComponents(year: 2026, month: 8, day: 2, hour: 0, minute: 30))!
+
+        let ledger = ExerciseDailyLedger(defaults: defaults, calendar: utc, now: { instant })
+        try expectEqual(ledger.completedCount, 0, "Fresh ledger starts empty")
+        try expectEqual(ledger.recordCompletedBout(), 1, "First completed bout is recorded")
+        try expectEqual(ledger.recordCompletedBout(), 2, "Second completed bout is recorded")
+
+        let relaunched = ExerciseDailyLedger(defaults: defaults, calendar: utc, now: { instant.addingTimeInterval(60) })
+        try expectEqual(relaunched.completedCount, 2, "Count survives relaunch on the same local day")
+
+        let nextDay = ExerciseDailyLedger(defaults: defaults, calendar: utc, now: { instant.addingTimeInterval(86_400) })
+        try expectEqual(nextDay.completedCount, 0, "Count resets lazily on a new local day")
+
+        let timezoneDefaults = isolatedDefaults()
+        let utcLedger = ExerciseDailyLedger(defaults: timezoneDefaults, calendar: utc, now: { instant.addingTimeInterval(1_800) })
+        _ = utcLedger.recordCompletedBout()
+        var western = utc
+        western.timeZone = TimeZone(secondsFromGMT: -2 * 3_600)!
+        let changedLocalDay = ExerciseDailyLedger(defaults: timezoneDefaults, calendar: western, now: { instant.addingTimeInterval(1_800) })
+        try expectEqual(changedLocalDay.completedCount, 0, "A time-zone change that changes the local day resets the count")
+
+        let completionDefaults = isolatedDefaults()
+        let completionDate = instant.addingTimeInterval(86_400)
+        let completionLedger = ExerciseDailyLedger(defaults: completionDefaults, calendar: utc, now: { instant })
+        try expectEqual(completionLedger.recordCompletedBout(at: completionDate), 1, "A cross-midnight bout is credited to its completion day")
+        let completionDayRelaunch = ExerciseDailyLedger(defaults: completionDefaults, calendar: utc, now: { completionDate })
+        try expectEqual(completionDayRelaunch.completedCount, 1, "Completion-day credit survives relaunch")
+    }
+
+    static func testExerciseLedgerCorruptionAndQuota() throws {
+        let defaults = isolatedDefaults()
+        let now = Date(timeIntervalSince1970: 1_785_681_600)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let ledger = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { now })
+        _ = ledger.recordCompletedBout()
+        _ = ledger.recordCompletedBout()
+
+        let loweredQuota = ExerciseConfiguration(isEnabled: true, allowedSSIDs: ["EXAMPLEWIFI"], dailyQuota: 1, targetBPM: 100, qualifyingDuration: 60)
+        try expectEqual(ledger.completedCount, 2, "Lowering quota does not rewrite the ledger")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: loweredQuota, currentSSID: "EXAMPLEWIFI", completedBouts: ledger.completedCount), false, "Lowered quota is exhausted")
+
+        defaults.set(-99, forKey: ExerciseDailyLedger.completedCountKey)
+        let negative = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { now })
+        try expectEqual(negative.completedCount, 0, "Negative persisted counts clamp to zero")
+
+        defaults.set(Int.max, forKey: ExerciseDailyLedger.completedCountKey)
+        let huge = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { now })
+        try expectEqual(huge.completedCount, ExerciseDailyLedger.maximumCompletedCount, "Huge persisted counts clamp safely")
+    }
+
+    static func testExerciseProgress() throws {
+        var progress = ExerciseProgressAccumulator(targetBPM: 100, requiredDuration: 5)
+        try expectEqual(progress.record(bpm: 100, at: 0).qualifyingDuration, 0, "First qualifying sample establishes the anchor")
+        try expectEqual(progress.record(bpm: 100, at: 1).qualifyingDuration, 1, "Threshold equality earns elapsed time")
+        try expectEqual(progress.record(bpm: 99, at: 2).qualifyingDuration, 1, "A dip pauses without resetting progress")
+        try expectEqual(progress.record(bpm: 110, at: 3).qualifyingDuration, 1, "First sample after a dip only re-establishes the anchor")
+        try expectEqual(progress.record(bpm: 110, at: 4.5).qualifyingDuration, 2.5, "Progress resumes cumulatively")
+        try expectEqual(progress.record(bpm: 110, at: 8).qualifyingDuration, 2.5, "A gap over two seconds earns no time")
+        try expectEqual(progress.record(bpm: 110, at: 9.5).qualifyingDuration, 4, "A fresh pair after a long gap resumes progress")
+        let completion = progress.record(bpm: 100, at: 10.5)
+        try expectEqual(completion.qualifyingDuration, 5, "Progress reaches the required duration")
+        try expectEqual(completion.didComplete, true, "Completion is emitted once")
+        let repeated = progress.record(bpm: 150, at: 11.5)
+        try expectEqual(repeated.qualifyingDuration, 5, "Completed progress is capped")
+        try expectEqual(repeated.didComplete, false, "Completion cannot be emitted twice")
+        try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12), true, "Two-second sample is fresh")
+        try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12.001), false, "Older sample is stale")
     }
 
     static func testLaunchDecisionQuickRelaunch() throws {

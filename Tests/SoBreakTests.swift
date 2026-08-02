@@ -178,10 +178,14 @@ test("Format 1 second") {
 // MARK: - Snooze Countdown Gate Tests
 
 func sourceFileContents() -> String {
+    projectFileContents("Sources/SoBreak.swift")
+}
+
+func projectFileContents(_ relativePath: String) -> String {
     let projectDir = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-    let sourcePath = projectDir.appendingPathComponent("Sources/SoBreak.swift")
+    let sourcePath = projectDir.appendingPathComponent(relativePath)
     return (try? String(contentsOf: sourcePath, encoding: .utf8)) ?? ""
 }
 
@@ -444,6 +448,20 @@ test("Source file exists") {
         FileManager.default.fileExists(atPath: projectDir.appendingPathComponent("Sources/SoBreak.swift").path),
         "SoBreak.swift should exist"
     )
+}
+
+test("WHOOP exercise domain source is registered without UI dependencies") {
+    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
+    let buildSource = projectFileContents("build.sh")
+    assertTrue(!whoopSource.isEmpty, "WhoopExercise.swift should exist")
+    assertTrue(whoopSource.contains("struct ExerciseConfiguration"), "WHOOP source should own pure exercise configuration")
+    assertTrue(whoopSource.contains("final class ExerciseDailyLedger"), "WHOOP source should own the independent daily ledger")
+    assertTrue(whoopSource.contains("struct ExerciseProgressAccumulator"), "WHOOP source should own monotonic progress")
+    for forbiddenDependency in ["AppSettings", "AppPhase", "OverlayWindowController", "SwiftUI"] {
+        assertTrue(!whoopSource.contains(forbiddenDependency), "WhoopExercise.swift must not depend on \(forbiddenDependency)")
+    }
+    assertTrue(buildSource.contains("Sources/WhoopExercise.swift"), "Release and debug builds should compile WhoopExercise.swift")
+    assertTrue(buildSource.contains("Sources/SoBreak.swift"), "Build should continue compiling SoBreak.swift")
 }
 
 // MARK: - Results

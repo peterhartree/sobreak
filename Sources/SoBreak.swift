@@ -69,6 +69,11 @@ final class AppSettings: ObservableObject {
         static let lockResetMinutes = prefix + "settings.lockResetMinutes"
         static let firstSnoozeConfirmationSeconds = prefix + "settings.firstSnoozeConfirmationSeconds"
         static let repeatedSnoozeConfirmationSeconds = prefix + "settings.repeatedSnoozeConfirmationSeconds"
+        static let exerciseEnabled = prefix + "settings.exerciseEnabled"
+        static let exerciseAllowedSSIDs = prefix + "settings.exerciseAllowedSSIDs"
+        static let exerciseDailyQuota = prefix + "settings.exerciseDailyQuota"
+        static let exerciseTargetBPM = prefix + "settings.exerciseTargetBPM"
+        static let exerciseQualifyingSeconds = prefix + "settings.exerciseQualifyingSeconds"
     }
 
     private let defaults: UserDefaults
@@ -89,6 +94,11 @@ final class AppSettings: ObservableObject {
     @Published var lockResetMinutes: Double { didSet { save(Keys.lockResetMinutes, lockResetMinutes) } }
     @Published var firstSnoozeConfirmationSeconds: Double { didSet { save(Keys.firstSnoozeConfirmationSeconds, firstSnoozeConfirmationSeconds) } }
     @Published var repeatedSnoozeConfirmationSeconds: Double { didSet { save(Keys.repeatedSnoozeConfirmationSeconds, repeatedSnoozeConfirmationSeconds) } }
+    @Published var exerciseEnabled: Bool { didSet { save(Keys.exerciseEnabled, exerciseEnabled) } }
+    @Published var exerciseAllowedSSIDs: [String] { didSet { save(Keys.exerciseAllowedSSIDs, ExerciseConfiguration.sanitisedAllowedSSIDs(exerciseAllowedSSIDs)) } }
+    @Published var exerciseDailyQuota: Int { didSet { save(Keys.exerciseDailyQuota, exerciseDailyQuota) } }
+    @Published var exerciseTargetBPM: Int { didSet { save(Keys.exerciseTargetBPM, exerciseTargetBPM) } }
+    @Published var exerciseQualifyingSeconds: Int { didSet { save(Keys.exerciseQualifyingSeconds, exerciseQualifyingSeconds) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -107,7 +117,13 @@ final class AppSettings: ObservableObject {
         lockResetMinutes = Self.double(defaults, Keys.lockResetMinutes, Config.lockResetThreshold / 60, Self.lockResetRange)
         firstSnoozeConfirmationSeconds = Self.double(defaults, Keys.firstSnoozeConfirmationSeconds, Config.firstSnoozeConfirmationDelay, 0...30)
         repeatedSnoozeConfirmationSeconds = Self.double(defaults, Keys.repeatedSnoozeConfirmationSeconds, Config.repeatedSnoozeConfirmationDelay, 0...30)
+        exerciseEnabled = Self.bool(defaults, Keys.exerciseEnabled, false)
+        exerciseAllowedSSIDs = Self.stringArray(defaults, Keys.exerciseAllowedSSIDs, ExerciseConfiguration.defaultAllowedSSIDs)
+        exerciseDailyQuota = Self.int(defaults, Keys.exerciseDailyQuota, ExerciseConfiguration.defaultDailyQuota, ExerciseConfiguration.dailyQuotaRange)
+        exerciseTargetBPM = Self.int(defaults, Keys.exerciseTargetBPM, ExerciseConfiguration.defaultTargetBPM, ExerciseConfiguration.targetBPMRange)
+        exerciseQualifyingSeconds = Self.int(defaults, Keys.exerciseQualifyingSeconds, ExerciseConfiguration.defaultQualifyingSeconds, ExerciseConfiguration.qualifyingSecondsRange)
         isLoading = false
+        persistSanitisedExerciseSettings()
     }
 
     var workDuration: TimeInterval { minutesToSeconds(workDurationMinutes, minimum: 1) }
@@ -123,6 +139,15 @@ final class AppSettings: ObservableObject {
     var repeatedSnoozeConfirmationDelay: TimeInterval { max(0, repeatedSnoozeConfirmationSeconds) }
     var shortPomodoroMinutesInt: Int { max(1, Int(shortPomodoroMinutes.rounded())) }
     var longPomodoroMinutesInt: Int { max(1, Int(longPomodoroMinutes.rounded())) }
+    var exerciseConfiguration: ExerciseConfiguration {
+        ExerciseConfiguration(
+            isEnabled: exerciseEnabled,
+            allowedSSIDs: exerciseAllowedSSIDs,
+            dailyQuota: exerciseDailyQuota,
+            targetBPM: exerciseTargetBPM,
+            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds)
+        )
+    }
 
     func resetToDefaults() {
         workDurationMinutes = Config.workDuration / 60
@@ -140,6 +165,11 @@ final class AppSettings: ObservableObject {
         lockResetMinutes = Config.lockResetThreshold / 60
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
+        exerciseEnabled = false
+        exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
+        exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
+        exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
+        exerciseQualifyingSeconds = ExerciseConfiguration.defaultQualifyingSeconds
     }
 
     static var workDurationRange: ClosedRange<Double> {
@@ -165,6 +195,20 @@ final class AppSettings: ObservableObject {
         defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
     }
 
+    private static func int(_ defaults: UserDefaults, _ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        guard let number = defaults.object(forKey: key) as? NSNumber else { return fallback }
+        let value = number.doubleValue
+        guard value.isFinite else { return fallback }
+        guard value > Double(range.lowerBound) else { return range.lowerBound }
+        guard value < Double(range.upperBound) else { return range.upperBound }
+        return Int(value.rounded())
+    }
+
+    private static func stringArray(_ defaults: UserDefaults, _ key: String, _ fallback: [String]) -> [String] {
+        guard let entries = defaults.array(forKey: key) as? [String] else { return fallback }
+        return ExerciseConfiguration.sanitisedAllowedSSIDs(entries)
+    }
+
     private func minutesToSeconds(_ minutes: Double, minimum: TimeInterval) -> TimeInterval {
         max(minimum, minutes * 60)
     }
@@ -177,6 +221,24 @@ final class AppSettings: ObservableObject {
     private func save(_ key: String, _ value: Bool) {
         guard !isLoading else { return }
         defaults.set(value, forKey: key)
+    }
+
+    private func save(_ key: String, _ value: Int) {
+        guard !isLoading else { return }
+        defaults.set(value, forKey: key)
+    }
+
+    private func save(_ key: String, _ value: [String]) {
+        guard !isLoading else { return }
+        defaults.set(value, forKey: key)
+    }
+
+    private func persistSanitisedExerciseSettings() {
+        save(Keys.exerciseEnabled, exerciseEnabled)
+        save(Keys.exerciseAllowedSSIDs, exerciseAllowedSSIDs)
+        save(Keys.exerciseDailyQuota, exerciseDailyQuota)
+        save(Keys.exerciseTargetBPM, exerciseTargetBPM)
+        save(Keys.exerciseQualifyingSeconds, exerciseQualifyingSeconds)
     }
 }
 
@@ -335,6 +397,11 @@ struct SettingsSnapshot: Equatable {
     var lockResetMinutes: Double
     var firstSnoozeConfirmationSeconds: Double
     var repeatedSnoozeConfirmationSeconds: Double
+    var exerciseEnabled: Bool
+    var exerciseAllowedSSIDs: [String]
+    var exerciseDailyQuota: Int
+    var exerciseTargetBPM: Int
+    var exerciseQualifyingSeconds: Int
 
     init(from settings: AppSettings) {
         workDurationMinutes = settings.workDurationMinutes
@@ -352,6 +419,11 @@ struct SettingsSnapshot: Equatable {
         lockResetMinutes = settings.lockResetMinutes
         firstSnoozeConfirmationSeconds = settings.firstSnoozeConfirmationSeconds
         repeatedSnoozeConfirmationSeconds = settings.repeatedSnoozeConfirmationSeconds
+        exerciseEnabled = settings.exerciseEnabled
+        exerciseAllowedSSIDs = settings.exerciseAllowedSSIDs
+        exerciseDailyQuota = settings.exerciseDailyQuota
+        exerciseTargetBPM = settings.exerciseTargetBPM
+        exerciseQualifyingSeconds = settings.exerciseQualifyingSeconds
     }
 
     private init() {
@@ -370,6 +442,11 @@ struct SettingsSnapshot: Equatable {
         lockResetMinutes = Config.lockResetThreshold / 60
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
+        exerciseEnabled = false
+        exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
+        exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
+        exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
+        exerciseQualifyingSeconds = ExerciseConfiguration.defaultQualifyingSeconds
     }
 
     static let defaults = SettingsSnapshot()
@@ -390,6 +467,21 @@ struct SettingsSnapshot: Equatable {
         settings.lockResetMinutes = lockResetMinutes
         settings.firstSnoozeConfirmationSeconds = firstSnoozeConfirmationSeconds
         settings.repeatedSnoozeConfirmationSeconds = repeatedSnoozeConfirmationSeconds
+        settings.exerciseEnabled = exerciseEnabled
+        settings.exerciseAllowedSSIDs = exerciseAllowedSSIDs
+        settings.exerciseDailyQuota = exerciseDailyQuota
+        settings.exerciseTargetBPM = exerciseTargetBPM
+        settings.exerciseQualifyingSeconds = exerciseQualifyingSeconds
+    }
+
+    var exerciseConfiguration: ExerciseConfiguration {
+        ExerciseConfiguration(
+            isEnabled: exerciseEnabled,
+            allowedSSIDs: exerciseAllowedSSIDs,
+            dailyQuota: exerciseDailyQuota,
+            targetBPM: exerciseTargetBPM,
+            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds)
+        )
     }
 }
 
