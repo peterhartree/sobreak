@@ -1246,7 +1246,7 @@ struct OverlayView: View {
             HStack(spacing: 12) {
                 if controller.showStartExercise {
                     PillButton(
-                        title: "Start exercise",
+                        title: "Start exercise break",
                         color: Palette.suiPurple,
                         action: { controller.onStartExercise?() }
                     )
@@ -2139,6 +2139,11 @@ private struct DueAlertSnapshot {
 }
 
 class SoBreakController: NSObject {
+    private enum ReminderExerciseOrigin: Equatable {
+        case dueAlert
+        case nag
+    }
+
     private var statusItem: NSStatusItem!
     private var overlayController = OverlayWindowController()
     private let settings = AppSettings.shared
@@ -2174,6 +2179,7 @@ class SoBreakController: NSObject {
     private var retryShouldResumeExercise = false
     private var manualExerciseRequestPending = false
     private var manualExerciseSession = false
+    private var reminderExerciseOrigin: ReminderExerciseOrigin?
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
     private var suppressOrdinaryUnlockUntil: Date?
@@ -2540,6 +2546,10 @@ class SoBreakController: NSObject {
 
         if phase == .graceCountdown {
             overlayController.countdownText = formatCountdown(graceRemainingSeconds())
+        }
+
+        if phase == .alertShown || phase == .nagging {
+            configureExercisePromptForCurrentReminder()
         }
 
         updatePomodoroMenuItems()
@@ -2932,10 +2942,10 @@ class SoBreakController: NSObject {
             snoozeUnlockAt: Date().addingTimeInterval(snoozeConfirmationDelay())
         )
         dueAlertSnapshot = snapshot
-        presentDueAlert(snapshot, playSound: settings.soundEnabled, startPreflight: true)
+        presentDueAlert(snapshot, playSound: settings.soundEnabled)
     }
 
-    private func presentDueAlert(_ snapshot: DueAlertSnapshot, playSound: Bool, startPreflight: Bool) {
+    private func presentDueAlert(_ snapshot: DueAlertSnapshot, playSound: Bool) {
         phase = .alertShown
         resetExerciseAlertPresentation()
         snoozeCount = snapshot.snoozeCount
@@ -2954,6 +2964,7 @@ class SoBreakController: NSObject {
         overlayController.showLockNow = false
         overlayController.showFiveMore = false
         overlayController.showCountdown = false
+        configureExercisePromptForCurrentReminder()
 
         updateSnoozeButtonState()
 
@@ -2965,9 +2976,6 @@ class SoBreakController: NSObject {
         overlayController.show(playSound: playSound, position: .center)
         updateMenuBarDisplay()
         persistState()
-        if startPreflight {
-            startExercisePreflightIfEligible(for: snapshot)
-        }
     }
 
     // MARK: - Exercise Break Lifecycle
@@ -3003,21 +3011,55 @@ class SoBreakController: NSObject {
         whoopHeartRateClient.startPreflight()
     }
 
-    private func startExercisePreflightIfEligible(for snapshot: DueAlertSnapshot) {
+    private func configureExercisePromptForCurrentReminder() {
+        resetExerciseAlertPresentation()
+        let configuration = settings.exerciseConfiguration
+        guard configuration.isEnabled else { return }
+        guard exerciseLedger.completedCount < configuration.dailyQuota else {
+            overlayController.exerciseFooter = "Exercise goal complete · \(configuration.dailyQuota) of \(configuration.dailyQuota) today"
+            return
+        }
+
+        let currentSSID = homeNetworkService.refreshWithoutPrompt()
+        guard let currentSSID, configuration.allowedSSIDs.contains(currentSSID) else {
+            let network = configuration.allowedSSIDs.first ?? "your home Wi-Fi"
+            overlayController.exerciseFooter = "Exercise break unavailable—not on \(network)"
+            return
+        }
+
+        let boutNumber = min(exerciseLedger.completedCount + 1, configuration.dailyQuota)
+        overlayController.showStartExercise = true
+        overlayController.exerciseFooter = "Exercise bout \(boutNumber) of \(configuration.dailyQuota)"
+        overlayController.onStartExercise = { [weak self] in self?.startExerciseFromReminder() }
+    }
+
+    private func startExerciseFromReminder() {
+        guard phase == .alertShown || phase == .nagging else { return }
+
         let configuration = settings.exerciseConfiguration
         let currentSSID = homeNetworkService.refreshWithoutPrompt()
         guard ExerciseEligibility.isEligible(
             configuration: configuration,
             currentSSID: currentSSID,
             completedBouts: exerciseLedger.completedCount
-        ), whoopHeartRateClient.hasBinding else { return }
+        ) else {
+            configureExercisePromptForCurrentReminder()
+            return
+        }
+        guard whoopHeartRateClient.hasBinding else {
+            overlayController.exerciseFooter = "WHOOP isn’t set up—open Settings"
+            return
+        }
 
+        reminderExerciseOrigin = phase == .nagging ? .nag : .dueAlert
         let generation = exerciseSession.beginPreflight(
-            alertID: snapshot.id,
-            snoozeCount: snapshot.snoozeCount
+            alertID: dueAlertSnapshot?.id ?? UUID(),
+            snoozeCount: dueAlertSnapshot?.snoozeCount ?? snoozeCount
         )
         exerciseSessionGeneration = generation
-        overlayController.exerciseFooter = "Checking WHOOP…"
+        activeExerciseConfiguration = configuration
+        overlayController.showStartExercise = false
+        overlayController.exerciseFooter = "Connecting to WHOOP…"
         whoopHeartRateClient.startPreflight()
     }
 
@@ -3025,15 +3067,6 @@ class SoBreakController: NSObject {
         overlayController.showStartExercise = false
         overlayController.exerciseFooter = ""
         overlayController.onStartExercise = nil
-    }
-
-    private func showReadyExerciseOffer(bpm: Int) {
-        guard phase == .alertShown else { return }
-        let configuration = settings.exerciseConfiguration
-        let boutNumber = min(exerciseLedger.completedCount + 1, configuration.dailyQuota)
-        overlayController.showStartExercise = true
-        overlayController.exerciseFooter = "Exercise bout \(boutNumber) of \(configuration.dailyQuota) · WHOOP ready · \(bpm) BPM"
-        overlayController.onStartExercise = { [weak self] in self?.startExerciseFromAlert() }
     }
 
     private func handleWhoopState(_ state: WhoopOperationState, operationKind: WhoopOperationKind?) {
@@ -3062,8 +3095,11 @@ class SoBreakController: NSObject {
                 )
                 whoopHeartRateClient.beginExerciseStreaming()
                 updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0)
-            } else {
-                showReadyExerciseOffer(bpm: bpm)
+            } else if reminderExerciseOrigin != nil, let configuration = activeExerciseConfiguration {
+                if !activateExercise(configuration: configuration, generation: generation) {
+                    cancelExerciseOpportunity(reason: .ended)
+                    configureExercisePromptForCurrentReminder()
+                }
             }
 
         case .streaming(let bpm):
@@ -3102,6 +3138,13 @@ class SoBreakController: NSObject {
                 retryShouldResumeExercise = false
                 updatePomodoroMenuItems()
                 showConfirmationToast("WHOOP unavailable · \(failure.description)")
+            } else if reminderExerciseOrigin != nil, effect == .preflightUnavailable {
+                exerciseSessionGeneration = nil
+                activeExerciseConfiguration = nil
+                retryShouldResumeExercise = false
+                reminderExerciseOrigin = nil
+                configureExercisePromptForCurrentReminder()
+                overlayController.exerciseFooter = "WHOOP unavailable—\(failure.description)"
             } else if effect == .preflightUnavailable {
                 exerciseSessionGeneration = nil
                 resetExerciseAlertPresentation()
@@ -3113,22 +3156,6 @@ class SoBreakController: NSObject {
 
         default:
             break
-        }
-    }
-
-    /// Wired to the alert action in the UI unit. The network and quota are
-    /// deliberately checked again at the moment exercise starts.
-    private func startExerciseFromAlert() {
-        guard phase == .alertShown,
-              let generation = exerciseSessionGeneration,
-              let snapshot = dueAlertSnapshot,
-              exerciseSession.alertID == snapshot.id else { return }
-
-        let configuration = settings.exerciseConfiguration
-        guard activateExercise(configuration: configuration, generation: generation) else {
-            cancelExerciseOpportunity(reason: .ended)
-            presentDueAlert(snapshot, playSound: false, startPreflight: false)
-            return
         }
     }
 
@@ -3209,9 +3236,11 @@ class SoBreakController: NSObject {
 
     private func endExerciseSession(reason: ExerciseSessionTerminalReason) {
         let wasManual = manualExerciseSession
+        let reminderOrigin = reminderExerciseOrigin
         let effect = exerciseSession.terminate(reason)
         stopExerciseTransport()
         clearExercisePanelState()
+        reminderExerciseOrigin = nil
 
         if wasManual {
             manualExerciseSession = false
@@ -3221,8 +3250,13 @@ class SoBreakController: NSObject {
             return
         }
 
+        if reminderOrigin == .nag {
+            showNag(playSound: false)
+            return
+        }
+
         guard effect == .restoreDueAlert, let snapshot = dueAlertSnapshot else { return }
-        presentDueAlert(snapshot, playSound: false, startPreflight: false)
+        presentDueAlert(snapshot, playSound: false)
     }
 
     private func cancelExerciseOpportunity(reason: ExerciseSessionTerminalReason) {
@@ -3233,6 +3267,7 @@ class SoBreakController: NSObject {
         resetExerciseAlertPresentation()
         manualExerciseRequestPending = false
         manualExerciseSession = false
+        reminderExerciseOrigin = nil
         updatePomodoroMenuItems()
     }
 
@@ -3277,6 +3312,7 @@ class SoBreakController: NSObject {
 
         exerciseSession.finishSuccess()
         manualExerciseSession = false
+        reminderExerciseOrigin = nil
         stopExerciseTransport()
         clearExercisePanelState()
         dueAlertSnapshot = nil
@@ -3332,7 +3368,7 @@ class SoBreakController: NSObject {
             persistState()
             return
         }
-        guard dueAlertSnapshot != nil else { return }
+        guard dueAlertSnapshot != nil || reminderExerciseOrigin == .nag else { return }
         _ = exerciseSession.terminate(.sleep)
         stopExerciseTransport()
         clearExercisePanelState()
@@ -3348,11 +3384,16 @@ class SoBreakController: NSObject {
     }
 
     private func restoreExerciseAlertAfterSleepIfNeeded() {
-        guard restoreExerciseAlertAfterWake, let snapshot = dueAlertSnapshot else { return }
+        guard restoreExerciseAlertAfterWake else { return }
         restoreExerciseAlertAfterWake = false
         lockedAt = nil
         suppressOrdinaryUnlockUntil = Date().addingTimeInterval(10)
-        presentDueAlert(snapshot, playSound: false, startPreflight: false)
+        if reminderExerciseOrigin == .nag {
+            reminderExerciseOrigin = nil
+            showNag(playSound: false)
+        } else if let snapshot = dueAlertSnapshot {
+            presentDueAlert(snapshot, playSound: false)
+        }
     }
 
     // MARK: - Snooze
@@ -3436,6 +3477,10 @@ class SoBreakController: NSObject {
     // MARK: - Nag
 
     private func showNag() {
+        showNag(playSound: settings.soundEnabled)
+    }
+
+    private func showNag(playSound: Bool) {
         NSLog("[SoBreak] Grace period expired — showing nag")
         phase = .nagging
 
@@ -3451,6 +3496,7 @@ class SoBreakController: NSObject {
         overlayController.showLockNow = true
         overlayController.showFiveMore = true
         overlayController.showCountdown = false
+        configureExercisePromptForCurrentReminder()
 
         let fiveMoreDelay = fiveMoreClickCount == 0 ? Self.firstFiveMoreDelay : Self.repeatedFiveMoreDelay
         fiveMoreUnlockAt = Date().addingTimeInterval(fiveMoreDelay)
@@ -3462,7 +3508,7 @@ class SoBreakController: NSObject {
 
         overlayController.isCompact = false
         showDim(opacity: 0.4, blocking: true)
-        overlayController.show(playSound: settings.soundEnabled, position: .center)
+        overlayController.show(playSound: playSound, position: .center)
         updateMenuBarDisplay()
         persistState()
     }

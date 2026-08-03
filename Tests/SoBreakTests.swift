@@ -323,7 +323,7 @@ test("Media deferral and sound are configurable") {
     let source = sourceFileContents()
     assertTrue(source.contains("settings.mediaDeferralEnabled && MediaDetector.isMediaActive()"), "Media deferral should be optional")
     assertTrue(source.contains("guard settings.mediaDeferralEnabled else"), "Pending media deferral should stop when disabled")
-    assertTrue(source.contains("overlayController.show(playSound: settings.soundEnabled"), "Break alert sound should use settings")
+    assertTrue(source.contains("presentDueAlert(snapshot, playSound: settings.soundEnabled)"), "Break alert sound should use settings")
     assertTrue(source.contains("if settings.soundEnabled"), "Toast sound should use settings")
 }
 
@@ -507,7 +507,7 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
     assertTrue(source.contains("case exercising"), "Active exercise should be an explicit app phase")
     assertTrue(source.contains("case .alertPending, .alertShown, .exercising: return .alert"), "Exercise must persist as a coarse due alert")
-    assertTrue(source.contains("presentDueAlert(snapshot, playSound: false, startPreflight: false)"), "Fallback should restore the same alert without sound or another preflight")
+    assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
     assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
     assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
     assertTrue(source.contains("withTimeInterval: 300"), "An exercise session should have a five-minute hard limit")
@@ -522,12 +522,21 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
 test("Exercise UI stays optional, non-blocking and dismissible") {
     let source = sourceFileContents()
     assertTrue(source.contains("showStartExercise: Bool = false"), "Ordinary alerts should hide exercise by default")
-    assertTrue(source.contains("Exercise bout \\(boutNumber) of \\(configuration.dailyQuota) · WHOOP ready"), "A ready offer should show truthful quota and sensor status")
+    assertTrue(source.contains("title: \"Start exercise break\""), "An eligible reminder should expose a clear exercise action")
     assertTrue(source.contains("styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel]"), "The live panel should be closable without blocking other apps")
     assertTrue(source.contains("Button(\"End session\")"), "Active and reconnecting sessions should expose an end action")
     assertTrue(source.contains("Button(\"Take normal break\")"), "Sensor failure should retain the ordinary break path")
     assertTrue(source.contains("TextField(\"Allowed Wi-Fi networks\""), "Settings should expose the editable allow-list")
     assertTrue(source.contains("--show-exercise-preview"), "Debug builds should expose a deterministic exercise preview")
+}
+
+test("Break reminders explain exercise availability before connecting to WHOOP") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("configureExercisePromptForCurrentReminder()"), "Reminder presentation should decide exercise visibility without Bluetooth")
+    assertTrue(source.contains("Exercise break unavailable—not on"), "Off-network reminders should explain why exercise is absent")
+    assertTrue(source.contains("private func startExerciseFromReminder()"), "Selecting the visible action should own the deferred WHOOP connection")
+    assertTrue(source.contains("reminderExerciseOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
+    assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")
 }
 
 test("Exercise breaks can be started manually from the menu") {
