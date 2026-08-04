@@ -542,6 +542,22 @@ test("Break reminders explain exercise availability before connecting to WHOOP")
     assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")
 }
 
+test("Permission failures expose the relevant macOS settings action") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("permissionSettingsButtonTitle"), "The reminder should carry an optional permission-recovery action")
+    assertTrue(source.contains("controller.onOpenPermissionSettings?()"), "The recovery button should invoke its configured settings action")
+    assertTrue(source.contains("homeNetworkService.status.permissionSettingsDestination"), "Location failures should configure the settings action")
+    assertTrue(source.contains("failure.permissionSettingsDestination"), "Bluetooth failures should configure the settings action")
+    assertTrue(source.contains("openPermissionSettings(destination)"), "The action should route through the reminder hand-off")
+    assertTrue(source.contains("overlayController.dismiss()"), "The hand-off should move the reminder out of the privacy pane's way")
+    assertTrue(source.contains("NSApplication.didBecomeActiveNotification"), "Returning from System Settings should restore the reminder")
+    assertTrue(source.contains("NSWorkspace.didActivateApplicationNotification"), "Switching from System Settings to another app should also restore the reminder")
+    assertTrue(source.contains("com.apple.systempreferences"), "Activating System Settings itself should not immediately restore the blocking reminder")
+    assertTrue(source.contains("restoreAfterPermissionSettingsHandOff()"), "The activation observer should run the restoration path")
+    assertTrue(source.contains("permissionSettingsHandOffDestination = destination"), "The hand-off should remember which permission was being recovered")
+    assertTrue(source.contains("!whoopHeartRateClient.hasBluetoothPermission"), "Returning without granting Bluetooth access should keep the recovery action visible")
+}
+
 test("Exercise breaks can be started manually from the menu") {
     let source = sourceFileContents()
     assertTrue(source.contains("NSMenuItem(title: \"Start Exercise Break\""), "The menu should expose a manual exercise action")

@@ -90,6 +90,7 @@ struct SettingsBehaviorTestRunner {
             ("WHOOP timer seam is monotonic and cancellable", testWhoopScheduler),
             ("SSID access is explicit and fail closed", testSSIDAccessPolicy),
             ("SSID failures produce accurate reminder errors", testSSIDFailureMessages),
+            ("permission failures route to the relevant settings pane", testPermissionSettingsDestinations),
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
@@ -752,6 +753,19 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(HomeNetworkStatus.restricted.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access is restricted", "Restricted permission is reported accurately")
         try expectEqual(HomeNetworkStatus.unavailable.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Wi-Fi name unavailable", "A redacted or disconnected SSID is reported accurately")
         try expectEqual(HomeNetworkStatus.available(ssid: "OTHER").exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—not on EXAMPLEWIFI", "A known different network is still reported as a mismatch")
+    }
+
+    static func testPermissionSettingsDestinations() throws {
+        try expectEqual(HomeNetworkStatus.needsPermission.permissionSettingsDestination, .location, "Missing Location permission links to Location Services")
+        try expectEqual(HomeNetworkStatus.denied.permissionSettingsDestination, .location, "Denied Location permission links to Location Services")
+        try expectEqual(HomeNetworkStatus.restricted.permissionSettingsDestination, .location, "Restricted Location permission links to Location Services")
+        try expectEqual(HomeNetworkStatus.unavailable.permissionSettingsDestination, nil, "An unreadable SSID is not assumed to be a permission failure")
+        try expectEqual(WhoopFailure.unauthorised.permissionSettingsDestination, .bluetooth, "Denied Bluetooth permission links to Bluetooth privacy settings")
+        try expectEqual(WhoopFailure.poweredOff.permissionSettingsDestination, nil, "Powered-off Bluetooth is not a permission failure")
+        try expectEqual(PermissionSettingsDestination.location.buttonTitle, "Open Location settings", "Location recovery action is concise")
+        try expectEqual(PermissionSettingsDestination.bluetooth.buttonTitle, "Open Bluetooth settings", "Bluetooth recovery action is concise")
+        try expectEqual(PermissionSettingsDestination.location.url.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices", "Location action opens the relevant privacy pane")
+        try expectEqual(PermissionSettingsDestination.bluetooth.url.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth", "Bluetooth action opens the relevant privacy pane")
     }
 
     static func testLaunchDecisionQuickRelaunch() throws {

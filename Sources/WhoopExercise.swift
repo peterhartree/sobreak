@@ -488,6 +488,27 @@ enum WhoopOperationKind: Equatable {
     case preflight
 }
 
+enum PermissionSettingsDestination: Equatable {
+    case location
+    case bluetooth
+
+    var buttonTitle: String {
+        switch self {
+        case .location: return "Open Location settings"
+        case .bluetooth: return "Open Bluetooth settings"
+        }
+    }
+
+    var url: URL {
+        let pane: String
+        switch self {
+        case .location: pane = "Privacy_LocationServices"
+        case .bluetooth: pane = "Privacy_Bluetooth"
+        }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
+    }
+}
+
 enum WhoopFailure: Equatable, CustomStringConvertible {
     case boundPeripheralUnavailable
     case poweredOff
@@ -523,6 +544,10 @@ enum WhoopFailure: Equatable, CustomStringConvertible {
         case .reconnectWindowExpired: return "WHOOP reconnect window expired"
         case .readyLeaseExpired: return "WHOOP setup connection expired"
         }
+    }
+
+    var permissionSettingsDestination: PermissionSettingsDestination? {
+        self == .unauthorised ? .bluetooth : nil
     }
 }
 
@@ -830,6 +855,13 @@ enum HomeNetworkStatus: Equatable {
         case .available: return "Exercise break unavailable—not on \(allowedNetwork)"
         }
     }
+
+    var permissionSettingsDestination: PermissionSettingsDestination? {
+        switch self {
+        case .needsPermission, .denied, .restricted: return .location
+        default: return nil
+        }
+    }
 }
 
 final class HomeNetworkService: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -960,6 +992,7 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
 
     var statusText: String { state.statusText }
     var hasBinding: Bool { boundIdentifier != nil }
+    var hasBluetoothPermission: Bool { CBCentralManager.authorization == .allowedAlways }
     var activeOperationKind: WhoopOperationKind? { operation }
 
     /// Explicit Settings-only entry point. Constructing the central manager
@@ -976,7 +1009,7 @@ final class WhoopHeartRateClient: NSObject, ObservableObject {
             publishImmediateFailure(.boundPeripheralUnavailable, kind: .preflight)
             return
         }
-        guard CBCentralManager.authorization == .allowedAlways else {
+        guard hasBluetoothPermission else {
             publishImmediateFailure(.unauthorised, kind: .preflight)
             return
         }

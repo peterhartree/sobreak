@@ -843,6 +843,7 @@ class OverlayWindowController: NSObject, ObservableObject {
     @Published var showFiveMore: Bool = false
     @Published var showStartExercise: Bool = false
     @Published var exerciseFooter: String = ""
+    @Published var permissionSettingsButtonTitle: String?
     @Published var countdownText: String = ""
     @Published var showCountdown: Bool = false
     @Published var dogeImage: NSImage?
@@ -860,6 +861,7 @@ class OverlayWindowController: NSObject, ObservableObject {
     var onLockNow: (() -> Void)?
     var onFiveMore: (() -> Void)?
     var onStartExercise: (() -> Void)?
+    var onOpenPermissionSettings: (() -> Void)?
 
     enum Position { case center, top }
 
@@ -1218,13 +1220,26 @@ struct OverlayView: View {
 
             actionButtons
 
-            if !controller.exerciseFooter.isEmpty {
-                Text(controller.exerciseFooter)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundColor(Palette.suiGray)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 10)
-                    .accessibilityLabel(controller.exerciseFooter)
+            if !controller.exerciseFooter.isEmpty || controller.permissionSettingsButtonTitle != nil {
+                VStack(spacing: 8) {
+                    if !controller.exerciseFooter.isEmpty {
+                        Text(controller.exerciseFooter)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundColor(Palette.suiGray)
+                            .multilineTextAlignment(.center)
+                            .accessibilityLabel(controller.exerciseFooter)
+                    }
+
+                    if let title = controller.permissionSettingsButtonTitle {
+                        Button(title) {
+                            controller.onOpenPermissionSettings?()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityHint("Opens macOS Privacy & Security")
+                    }
+                }
+                .padding(.top, 10)
             }
 
             Spacer().frame(height: 22)
@@ -2180,6 +2195,7 @@ class SoBreakController: NSObject {
     private var manualExerciseRequestPending = false
     private var manualExerciseSession = false
     private var reminderExerciseOrigin: ReminderExerciseOrigin?
+    private var permissionSettingsHandOffDestination: PermissionSettingsDestination?
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
     private var suppressOrdinaryUnlockUntil: Date?
@@ -2588,6 +2604,31 @@ class SoBreakController: NSObject {
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
+        workspaceNotifications.addObserver(
+            self,
+            selector: #selector(workspaceDidActivateApplication),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidBecomeActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    @objc private func applicationDidBecomeActive() {
+        restoreAfterPermissionSettingsHandOff()
+    }
+
+    @objc private func workspaceDidActivateApplication(_ notification: Notification) {
+        guard permissionSettingsHandOffDestination != nil,
+              let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
+                as? NSRunningApplication,
+              application.bundleIdentifier != "com.apple.systempreferences" else { return }
+        restoreAfterPermissionSettingsHandOff()
     }
 
     @objc private func systemWillSleep(_ notification: Notification) {
@@ -3026,6 +3067,9 @@ class SoBreakController: NSObject {
             overlayController.exerciseFooter = homeNetworkService.status.exerciseUnavailabilityText(
                 allowedNetwork: network
             )
+            configurePermissionSettingsAction(
+                for: homeNetworkService.status.permissionSettingsDestination
+            )
             return
         }
 
@@ -3069,6 +3113,49 @@ class SoBreakController: NSObject {
         overlayController.showStartExercise = false
         overlayController.exerciseFooter = ""
         overlayController.onStartExercise = nil
+        configurePermissionSettingsAction(for: nil)
+    }
+
+    private func configurePermissionSettingsAction(
+        for destination: PermissionSettingsDestination?
+    ) {
+        overlayController.permissionSettingsButtonTitle = destination?.buttonTitle
+        guard let destination else {
+            overlayController.onOpenPermissionSettings = nil
+            return
+        }
+        overlayController.onOpenPermissionSettings = { [weak self] in
+            self?.openPermissionSettings(destination)
+        }
+    }
+
+    private func openPermissionSettings(_ destination: PermissionSettingsDestination) {
+        permissionSettingsHandOffDestination = destination
+        overlayController.dismiss()
+        hideDim()
+
+        if !NSWorkspace.shared.open(destination.url) {
+            restoreAfterPermissionSettingsHandOff()
+        }
+    }
+
+    private func restoreAfterPermissionSettingsHandOff() {
+        guard let destination = permissionSettingsHandOffDestination else { return }
+        permissionSettingsHandOffDestination = nil
+        guard phase == .alertShown || phase == .nagging else { return }
+
+        configureExercisePromptForCurrentReminder()
+        if destination == .bluetooth, !whoopHeartRateClient.hasBluetoothPermission {
+            overlayController.exerciseFooter = "WHOOP unavailable—\(WhoopFailure.unauthorised.description)"
+            configurePermissionSettingsAction(for: .bluetooth)
+        }
+        if phase == .alertShown {
+            updateSnoozeButtonState()
+        } else {
+            updateFiveMoreButtonState()
+        }
+        showDim(opacity: 0.4, blocking: true)
+        overlayController.show(playSound: false, position: .center)
     }
 
     private func handleWhoopState(_ state: WhoopOperationState, operationKind: WhoopOperationKind?) {
@@ -3147,6 +3234,7 @@ class SoBreakController: NSObject {
                 reminderExerciseOrigin = nil
                 configureExercisePromptForCurrentReminder()
                 overlayController.exerciseFooter = "WHOOP unavailable—\(failure.description)"
+                configurePermissionSettingsAction(for: failure.permissionSettingsDestination)
             } else if effect == .preflightUnavailable {
                 exerciseSessionGeneration = nil
                 resetExerciseAlertPresentation()
