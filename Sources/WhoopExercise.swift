@@ -819,6 +819,17 @@ enum HomeNetworkStatus: Equatable {
         case .available(let ssid): return "Current Wi-Fi: \(ssid)"
         }
     }
+
+    func exerciseUnavailabilityText(allowedNetwork: String) -> String {
+        switch self {
+        case .notChecked: return "Exercise break unavailable—Wi-Fi not checked"
+        case .needsPermission: return "Exercise break unavailable—Location access needed"
+        case .denied: return "Exercise break unavailable—Location access is off"
+        case .restricted: return "Exercise break unavailable—Location access is restricted"
+        case .unavailable: return "Exercise break unavailable—Wi-Fi name unavailable"
+        case .available: return "Exercise break unavailable—not on \(allowedNetwork)"
+        }
+    }
 }
 
 final class HomeNetworkService: NSObject, ObservableObject, CLLocationManagerDelegate {

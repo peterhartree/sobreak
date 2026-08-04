@@ -532,8 +532,11 @@ test("Exercise UI stays optional, non-blocking and dismissible") {
 
 test("Break reminders explain exercise availability before connecting to WHOOP") {
     let source = sourceFileContents()
+    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
     assertTrue(source.contains("configureExercisePromptForCurrentReminder()"), "Reminder presentation should decide exercise visibility without Bluetooth")
-    assertTrue(source.contains("Exercise break unavailable—not on"), "Off-network reminders should explain why exercise is absent")
+    assertTrue(whoopSource.contains("Exercise break unavailable—not on"), "Off-network reminders should explain why exercise is absent")
+    assertTrue(whoopSource.contains("Exercise break unavailable—Location access is off"), "Denied Location access should not be reported as a network mismatch")
+    assertTrue(whoopSource.contains("Exercise break unavailable—Wi-Fi name unavailable"), "An unreadable Wi-Fi name should be reported accurately")
     assertTrue(source.contains("private func startExerciseFromReminder()"), "Selecting the visible action should own the deferred WHOOP connection")
     assertTrue(source.contains("reminderExerciseOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
     assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")

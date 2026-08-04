@@ -89,6 +89,7 @@ struct SettingsBehaviorTestRunner {
             ("WHOOP post-connect setup failure waits for disconnect", testWhoopReconnectSetupFailure),
             ("WHOOP timer seam is monotonic and cancellable", testWhoopScheduler),
             ("SSID access is explicit and fail closed", testSSIDAccessPolicy),
+            ("SSID failures produce accurate reminder errors", testSSIDFailureMessages),
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
@@ -740,6 +741,17 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: nil), .unavailable, "Authorised but redacted SSID fails closed")
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: ""), .unavailable, "Disconnected Wi-Fi fails closed")
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: "EXAMPLEWIFI"), .available(ssid: "EXAMPLEWIFI"), "Authorised current interface reports its exact SSID")
+    }
+
+    static func testSSIDFailureMessages() throws {
+        let allowedNetwork = "EXAMPLEWIFI"
+
+        try expectEqual(HomeNetworkStatus.notChecked.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Wi-Fi not checked", "An unchecked network is not reported as a mismatch")
+        try expectEqual(HomeNetworkStatus.needsPermission.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access needed", "Missing permission is actionable")
+        try expectEqual(HomeNetworkStatus.denied.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access is off", "Denied permission is reported accurately")
+        try expectEqual(HomeNetworkStatus.restricted.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access is restricted", "Restricted permission is reported accurately")
+        try expectEqual(HomeNetworkStatus.unavailable.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Wi-Fi name unavailable", "A redacted or disconnected SSID is reported accurately")
+        try expectEqual(HomeNetworkStatus.available(ssid: "OTHER").exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—not on EXAMPLEWIFI", "A known different network is still reported as a mismatch")
     }
 
     static func testLaunchDecisionQuickRelaunch() throws {

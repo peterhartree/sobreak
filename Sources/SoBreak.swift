@@ -3023,7 +3023,9 @@ class SoBreakController: NSObject {
         let currentSSID = homeNetworkService.refreshWithoutPrompt()
         guard let currentSSID, configuration.allowedSSIDs.contains(currentSSID) else {
             let network = configuration.allowedSSIDs.first ?? "your home Wi-Fi"
-            overlayController.exerciseFooter = "Exercise break unavailable—not on \(network)"
+            overlayController.exerciseFooter = homeNetworkService.status.exerciseUnavailabilityText(
+                allowedNetwork: network
+            )
             return
         }
 
