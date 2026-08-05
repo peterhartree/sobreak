@@ -74,6 +74,8 @@ final class AppSettings: ObservableObject {
         static let exerciseDailyQuota = prefix + "settings.exerciseDailyQuota"
         static let exerciseTargetBPM = prefix + "settings.exerciseTargetBPM"
         static let exerciseQualifyingSeconds = prefix + "settings.exerciseQualifyingSeconds"
+        static let exerciseLightTargetBPM = prefix + "settings.exerciseLightTargetBPM"
+        static let exerciseLightQualifyingSeconds = prefix + "settings.exerciseLightQualifyingSeconds"
     }
 
     private let defaults: UserDefaults
@@ -99,6 +101,8 @@ final class AppSettings: ObservableObject {
     @Published var exerciseDailyQuota: Int { didSet { save(Keys.exerciseDailyQuota, exerciseDailyQuota) } }
     @Published var exerciseTargetBPM: Int { didSet { save(Keys.exerciseTargetBPM, exerciseTargetBPM) } }
     @Published var exerciseQualifyingSeconds: Int { didSet { save(Keys.exerciseQualifyingSeconds, exerciseQualifyingSeconds) } }
+    @Published var exerciseLightTargetBPM: Int { didSet { save(Keys.exerciseLightTargetBPM, exerciseLightTargetBPM) } }
+    @Published var exerciseLightQualifyingSeconds: Int { didSet { save(Keys.exerciseLightQualifyingSeconds, exerciseLightQualifyingSeconds) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -122,6 +126,8 @@ final class AppSettings: ObservableObject {
         exerciseDailyQuota = Self.int(defaults, Keys.exerciseDailyQuota, ExerciseConfiguration.defaultDailyQuota, ExerciseConfiguration.dailyQuotaRange)
         exerciseTargetBPM = Self.int(defaults, Keys.exerciseTargetBPM, ExerciseConfiguration.defaultTargetBPM, ExerciseConfiguration.targetBPMRange)
         exerciseQualifyingSeconds = Self.int(defaults, Keys.exerciseQualifyingSeconds, ExerciseConfiguration.defaultQualifyingSeconds, ExerciseConfiguration.qualifyingSecondsRange)
+        exerciseLightTargetBPM = Self.int(defaults, Keys.exerciseLightTargetBPM, ExerciseConfiguration.defaultLightTargetBPM, ExerciseConfiguration.targetBPMRange)
+        exerciseLightQualifyingSeconds = Self.int(defaults, Keys.exerciseLightQualifyingSeconds, ExerciseConfiguration.defaultLightQualifyingSeconds, ExerciseConfiguration.lightQualifyingSecondsRange)
         isLoading = false
         persistSanitisedExerciseSettings()
     }
@@ -145,7 +151,9 @@ final class AppSettings: ObservableObject {
             allowedSSIDs: exerciseAllowedSSIDs,
             dailyQuota: exerciseDailyQuota,
             targetBPM: exerciseTargetBPM,
-            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds)
+            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds),
+            lightTargetBPM: exerciseLightTargetBPM,
+            lightQualifyingDuration: TimeInterval(exerciseLightQualifyingSeconds)
         )
     }
 
@@ -170,6 +178,8 @@ final class AppSettings: ObservableObject {
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
         exerciseQualifyingSeconds = ExerciseConfiguration.defaultQualifyingSeconds
+        exerciseLightTargetBPM = ExerciseConfiguration.defaultLightTargetBPM
+        exerciseLightQualifyingSeconds = ExerciseConfiguration.defaultLightQualifyingSeconds
     }
 
     static var workDurationRange: ClosedRange<Double> {
@@ -239,6 +249,8 @@ final class AppSettings: ObservableObject {
         save(Keys.exerciseDailyQuota, exerciseDailyQuota)
         save(Keys.exerciseTargetBPM, exerciseTargetBPM)
         save(Keys.exerciseQualifyingSeconds, exerciseQualifyingSeconds)
+        save(Keys.exerciseLightTargetBPM, exerciseLightTargetBPM)
+        save(Keys.exerciseLightQualifyingSeconds, exerciseLightQualifyingSeconds)
     }
 }
 
@@ -428,6 +440,8 @@ struct SettingsSnapshot: Equatable {
     var exerciseDailyQuota: Int
     var exerciseTargetBPM: Int
     var exerciseQualifyingSeconds: Int
+    var exerciseLightTargetBPM: Int
+    var exerciseLightQualifyingSeconds: Int
 
     init(from settings: AppSettings) {
         workDurationMinutes = settings.workDurationMinutes
@@ -450,6 +464,8 @@ struct SettingsSnapshot: Equatable {
         exerciseDailyQuota = settings.exerciseDailyQuota
         exerciseTargetBPM = settings.exerciseTargetBPM
         exerciseQualifyingSeconds = settings.exerciseQualifyingSeconds
+        exerciseLightTargetBPM = settings.exerciseLightTargetBPM
+        exerciseLightQualifyingSeconds = settings.exerciseLightQualifyingSeconds
     }
 
     private init() {
@@ -473,6 +489,8 @@ struct SettingsSnapshot: Equatable {
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
         exerciseQualifyingSeconds = ExerciseConfiguration.defaultQualifyingSeconds
+        exerciseLightTargetBPM = ExerciseConfiguration.defaultLightTargetBPM
+        exerciseLightQualifyingSeconds = ExerciseConfiguration.defaultLightQualifyingSeconds
     }
 
     static let defaults = SettingsSnapshot()
@@ -498,6 +516,8 @@ struct SettingsSnapshot: Equatable {
         settings.exerciseDailyQuota = exerciseDailyQuota
         settings.exerciseTargetBPM = exerciseTargetBPM
         settings.exerciseQualifyingSeconds = exerciseQualifyingSeconds
+        settings.exerciseLightTargetBPM = exerciseLightTargetBPM
+        settings.exerciseLightQualifyingSeconds = exerciseLightQualifyingSeconds
     }
 
     var exerciseConfiguration: ExerciseConfiguration {
@@ -506,7 +526,9 @@ struct SettingsSnapshot: Equatable {
             allowedSSIDs: exerciseAllowedSSIDs,
             dailyQuota: exerciseDailyQuota,
             targetBPM: exerciseTargetBPM,
-            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds)
+            qualifyingDuration: TimeInterval(exerciseQualifyingSeconds),
+            lightTargetBPM: exerciseLightTargetBPM,
+            lightQualifyingDuration: TimeInterval(exerciseLightQualifyingSeconds)
         )
     }
 }
@@ -1348,6 +1370,9 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
     @Published var targetBPM = ExerciseConfiguration.defaultTargetBPM
     @Published var qualifyingDuration: TimeInterval = 0
     @Published var requiredDuration: TimeInterval = TimeInterval(ExerciseConfiguration.defaultQualifyingSeconds)
+    @Published var lightTargetBPM = ExerciseConfiguration.defaultLightTargetBPM
+    @Published var lightQualifyingDuration: TimeInterval = 0
+    @Published var lightRequiredDuration: TimeInterval = TimeInterval(ExerciseConfiguration.defaultLightQualifyingSeconds)
     @Published var boutNumber = 1
     @Published var dailyQuota = ExerciseConfiguration.defaultDailyQuota
 
@@ -1364,8 +1389,8 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
             ?? NSScreen.main ?? NSScreen.screens.first!
         let origin = NSPoint(
-            x: screen.visibleFrame.maxX - panel.frame.width - 20,
-            y: screen.visibleFrame.maxY - panel.frame.height - 20
+            x: screen.visibleFrame.midX - panel.frame.width / 2,
+            y: screen.visibleFrame.midY - panel.frame.height / 2
         )
         panel.setFrameOrigin(origin)
         panel.orderFrontRegardless()
@@ -1384,7 +1409,7 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
 
     private func createPanelIfNeeded() {
         guard panel == nil else { return }
-        let size = NSSize(width: 560, height: 420)
+        let size = NSSize(width: 560, height: 470)
         let view = ExercisePanelView(controller: self)
             .frame(width: size.width, height: size.height)
         let panel = NSPanel(
@@ -1410,13 +1435,14 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
 struct ExercisePanelView: View {
     @ObservedObject var controller: ExercisePanelController
 
-    private var progress: Double {
-        guard controller.requiredDuration > 0 else { return 0 }
-        return min(max(controller.qualifyingDuration / controller.requiredDuration, 0), 1)
+    private enum Zone {
+        case below, light, high
     }
 
-    private var isAboveTarget: Bool {
-        controller.bpm >= controller.targetBPM
+    private var zone: Zone {
+        if controller.bpm >= controller.targetBPM { return .high }
+        if controller.bpm >= controller.lightTargetBPM { return .light }
+        return .below
     }
 
     var body: some View {
@@ -1462,26 +1488,22 @@ struct ExercisePanelView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Heart rate \(controller.bpm) beats per minute")
 
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Palette.suiGray.opacity(0.22))
-                        Capsule().fill(Palette.suiPurple)
-                            .frame(width: geometry.size.width * progress)
-                    }
-                }
-                    .frame(height: 18)
-                    .accessibilityLabel("Qualifying exercise progress")
-                    .accessibilityValue("\(Int(controller.qualifyingDuration.rounded(.down))) of \(Int(controller.requiredDuration)) seconds")
-
-                HStack {
-                    Text("\(Int(controller.qualifyingDuration.rounded(.down))) of \(Int(controller.requiredDuration)) qualifying seconds")
-                        .font(.system(size: 15, weight: .medium, design: .rounded))
-                        .foregroundColor(Palette.suiGray)
-                    Spacer()
-                    Text("\(Int(max(0, controller.requiredDuration - controller.qualifyingDuration).rounded(.up))) seconds to go")
-                        .font(.system(size: 15, weight: .medium, design: .rounded))
-                        .foregroundColor(Palette.suiGray)
-                }
+                tierRow(
+                    name: "Fast track",
+                    duration: controller.qualifyingDuration,
+                    required: controller.requiredDuration,
+                    threshold: controller.targetBPM,
+                    colour: Palette.suiPurple,
+                    isFilling: zone == .high
+                )
+                tierRow(
+                    name: "Steady",
+                    duration: controller.lightQualifyingDuration,
+                    required: controller.lightRequiredDuration,
+                    threshold: controller.lightTargetBPM,
+                    colour: Palette.suiPink,
+                    isFilling: zone != .below
+                )
 
                 HStack {
                     Spacer()
@@ -1497,6 +1519,40 @@ struct ExercisePanelView: View {
         .background(Palette.suiPaper)
     }
 
+    private func tierRow(
+        name: String,
+        duration: TimeInterval,
+        required: TimeInterval,
+        threshold: Int,
+        colour: Color,
+        isFilling: Bool
+    ) -> some View {
+        let fraction = required > 0 ? min(max(duration / required, 0), 1) : 0
+        return VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Palette.suiGray.opacity(0.22))
+                    Capsule().fill(colour.opacity(isFilling ? 1 : 0.45))
+                        .frame(width: geometry.size.width * fraction)
+                }
+            }
+            .frame(height: 14)
+            HStack {
+                Text("\(name) · \(threshold)+ BPM")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundColor(isFilling ? colour : Palette.suiGray)
+                Spacer()
+                Text("\(Int(duration.rounded(.down))) of \(Int(required)) sec")
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(Palette.suiGray)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name) progress, at least \(threshold) beats per minute")
+        .accessibilityValue("\(Int(duration.rounded(.down))) of \(Int(required)) seconds")
+    }
+
     private var kicker: String {
         switch controller.mode {
         case .active:
@@ -1510,7 +1566,12 @@ struct ExercisePanelView: View {
 
     private var title: String {
         switch controller.mode {
-        case .active: return isAboveTarget ? "such cardio. keep going!" : "get that heart moving"
+        case .active:
+            switch zone {
+            case .high: return "such cardio. keep going!"
+            case .light: return "nice moves. keep it up"
+            case .below: return "get that heart moving"
+            }
         case .reconnecting: return "heartbeat paused"
         case .failed: return "no heartbeat found"
         }
@@ -1519,9 +1580,14 @@ struct ExercisePanelView: View {
     private var subtitle: String {
         switch controller.mode {
         case .active:
-            return isAboveTarget
-                ? "Dropping below \(controller.targetBPM) BPM pauses progress"
-                : "Reach \(controller.targetBPM) BPM and hold it for \(Int(controller.requiredDuration)) seconds"
+            switch zone {
+            case .high:
+                return "Both bars are filling—first full bar completes the bout"
+            case .light:
+                return "The steady bar is filling—reach \(controller.targetBPM) BPM for the fast track"
+            case .below:
+                return "Reach \(controller.lightTargetBPM) BPM to start, or \(controller.targetBPM) BPM for the fast track"
+            }
         case .reconnecting(let attempt):
             return "Trying WHOOP again · attempt \(attempt) of 2"
         case .failed(let message):
@@ -1946,6 +2012,18 @@ struct SettingsView: View {
                 range: ExerciseConfiguration.qualifyingSecondsRange,
                 suffix: "sec"
             )
+            IntegerSettingStepper(
+                title: "Light target heart rate",
+                value: $draft.exerciseLightTargetBPM,
+                range: ExerciseConfiguration.targetBPMRange,
+                suffix: "BPM"
+            )
+            IntegerSettingStepper(
+                title: "Light qualifying time",
+                value: $draft.exerciseLightQualifyingSeconds,
+                range: ExerciseConfiguration.lightQualifyingSecondsRange,
+                suffix: "sec"
+            )
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(homeNetworkService.status.statusText)
@@ -2199,7 +2277,7 @@ class SoBreakController: NSObject {
     private var exerciseKeepAwakeAssertionID: IOPMAssertionID = 0
     private var exerciseUserActivityAssertionID: IOPMAssertionID = IOPMAssertionID(kIOPMNullAssertionID)
     private var exerciseKeepAwakeTimer: Timer?
-    private var exerciseZoneAudible = false
+    private var exerciseAudibleZone: ExerciseAudibleZone = .below
     private var permissionSettingsHandOffDestination: PermissionSettingsDestination?
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
@@ -3184,12 +3262,14 @@ class SoBreakController: NSObject {
                 _ = exerciseSession.startExercise(
                     targetBPM: configuration.targetBPM,
                     requiredDuration: configuration.qualifyingDuration,
+                    lightTargetBPM: configuration.lightTargetBPM,
+                    lightRequiredDuration: configuration.lightQualifyingDuration,
                     networkIsStillEligible: true,
                     generation: generation
                 )
                 whoopHeartRateClient.beginExerciseStreaming()
-                exerciseZoneAudible = false
-                updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0)
+                exerciseAudibleZone = .below
+                updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0, lightQualifyingDuration: 0)
             } else if reminderExerciseOrigin != nil, let configuration = activeExerciseConfiguration {
                 if !activateExercise(configuration: configuration, generation: generation) {
                     cancelExerciseOpportunity(reason: .ended)
@@ -3209,19 +3289,27 @@ class SoBreakController: NSObject {
             if case .completed(let boutID) = effect {
                 completeExerciseBout(id: boutID)
             } else if case .progress(let update) = effect {
-                updateExercisePanelForActive(bpm: bpm, qualifyingDuration: update.qualifyingDuration)
-                if let target = activeExerciseConfiguration?.targetBPM {
-                    updateExerciseZoneSound(inZone: bpm >= target)
+                updateExercisePanelForActive(
+                    bpm: bpm,
+                    qualifyingDuration: update.qualifyingDuration,
+                    lightQualifyingDuration: update.lightQualifyingDuration
+                )
+                if let configuration = activeExerciseConfiguration {
+                    let zone: ExerciseAudibleZone = bpm >= configuration.targetBPM
+                        ? .high
+                        : (bpm >= configuration.lightTargetBPM ? .light : .below)
+                    updateExerciseZoneSound(zone: zone)
                 }
             }
 
         case .reconnecting(let attempt):
             exerciseSession.sensorReconnecting(attempt: attempt, generation: generation)
             exercisePanelController.mode = .reconnecting(attempt: attempt)
-            if case .reconnecting(_, let qualifyingDuration) = exerciseSession.state {
+            if case .reconnecting(_, let qualifyingDuration, let lightQualifyingDuration) = exerciseSession.state {
                 exercisePanelController.qualifyingDuration = qualifyingDuration
-                // Samples have stopped, so the qualifying chain is about to break.
-                updateExerciseZoneSound(inZone: false)
+                exercisePanelController.lightQualifyingDuration = lightQualifyingDuration
+                // Samples have stopped, so the qualifying chains are about to break.
+                updateExerciseZoneSound(zone: .below)
             }
             exercisePanelController.show()
 
@@ -3271,6 +3359,8 @@ class SoBreakController: NSObject {
         guard exerciseSession.startExercise(
             targetBPM: configuration.targetBPM,
             requiredDuration: configuration.qualifyingDuration,
+            lightTargetBPM: configuration.lightTargetBPM,
+            lightRequiredDuration: configuration.lightQualifyingDuration,
             networkIsStillEligible: remainsEligible,
             generation: generation
         ) else { return false }
@@ -3283,9 +3373,9 @@ class SoBreakController: NSObject {
         // the exercise panel floats above this dim, everything else is inert.
         showDim(opacity: 0.4, blocking: true)
         beginExerciseKeepAwake()
-        exerciseZoneAudible = false
+        exerciseAudibleZone = .below
         let startingBPM: Int
-        if case .exercising(let bpm, _) = exerciseSession.state {
+        if case .exercising(let bpm, _, _) = exerciseSession.state {
             startingBPM = bpm
         } else {
             startingBPM = 0
@@ -3304,25 +3394,41 @@ class SoBreakController: NSObject {
     private func configureExercisePanel(configuration: ExerciseConfiguration, bpm: Int) {
         exercisePanelController.targetBPM = configuration.targetBPM
         exercisePanelController.requiredDuration = configuration.qualifyingDuration
+        exercisePanelController.lightTargetBPM = configuration.lightTargetBPM
+        exercisePanelController.lightRequiredDuration = configuration.lightQualifyingDuration
         exercisePanelController.dailyQuota = configuration.dailyQuota
         exercisePanelController.boutNumber = min(exerciseLedger.completedCount + 1, configuration.dailyQuota)
         exercisePanelController.qualifyingDuration = 0
-        updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0)
+        exercisePanelController.lightQualifyingDuration = 0
+        updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0, lightQualifyingDuration: 0)
         exercisePanelController.show()
     }
 
-    private func updateExercisePanelForActive(bpm: Int, qualifyingDuration: TimeInterval) {
+    private func updateExercisePanelForActive(
+        bpm: Int,
+        qualifyingDuration: TimeInterval,
+        lightQualifyingDuration: TimeInterval
+    ) {
         exercisePanelController.mode = .active
         exercisePanelController.bpm = bpm
         exercisePanelController.qualifyingDuration = qualifyingDuration
+        exercisePanelController.lightQualifyingDuration = lightQualifyingDuration
     }
 
-    /// Audible cue on zone transitions so the exerciser knows the timer is
-    /// running (or has stopped) without watching the screen.
-    private func updateExerciseZoneSound(inZone: Bool) {
-        guard inZone != exerciseZoneAudible else { return }
-        exerciseZoneAudible = inZone
-        NSSound(named: inZone ? "Ping" : "Basso")?.play()
+    private enum ExerciseAudibleZone {
+        case below, light, high
+    }
+
+    /// Audible cue on zone transitions so the exerciser knows which tier is
+    /// crediting (or that progress stopped) without watching the screen.
+    private func updateExerciseZoneSound(zone: ExerciseAudibleZone) {
+        guard zone != exerciseAudibleZone else { return }
+        exerciseAudibleZone = zone
+        switch zone {
+        case .high: NSSound(named: "Ping")?.play()
+        case .light: NSSound(named: "Tink")?.play()
+        case .below: NSSound(named: "Basso")?.play()
+        }
     }
 
     private func retryExerciseAfterFailure() {
@@ -3937,7 +4043,7 @@ class SoBreakController: NSObject {
     #if DEBUG
     func cycleDebugPreview() {
         debugPreviewStep += 1
-        if debugPreviewStep > 9 { debugPreviewStep = 0 }
+        if debugPreviewStep > 10 { debugPreviewStep = 0 }
 
         // Clean up before showing next state
         overlayController.dismiss()
@@ -3984,12 +4090,15 @@ class SoBreakController: NSObject {
             stepName = "Exercise below target"
             showDebugExercisePanel(mode: .active, bpm: 72, qualifyingDuration: 0)
         case 7:
-            stepName = "Exercise above target"
-            showDebugExercisePanel(mode: .active, bpm: 104, qualifyingDuration: 42)
+            stepName = "Exercise light zone"
+            showDebugExercisePanel(mode: .active, bpm: 88, qualifyingDuration: 12, lightQualifyingDuration: 95)
         case 8:
-            stepName = "Exercise reconnecting"
-            showDebugExercisePanel(mode: .reconnecting(attempt: 1), bpm: 104, qualifyingDuration: 42)
+            stepName = "Exercise above target"
+            showDebugExercisePanel(mode: .active, bpm: 104, qualifyingDuration: 42, lightQualifyingDuration: 70)
         case 9:
+            stepName = "Exercise reconnecting"
+            showDebugExercisePanel(mode: .reconnecting(attempt: 1), bpm: 104, qualifyingDuration: 42, lightQualifyingDuration: 70)
+        case 10:
             stepName = "Exercise failure"
             showDebugExercisePanel(mode: .failed(message: "WHOOP reconnect attempts were exhausted"), bpm: 0, qualifyingDuration: 0)
         default:
@@ -4006,17 +4115,21 @@ class SoBreakController: NSObject {
     private func showDebugExercisePanel(
         mode: ExercisePanelMode,
         bpm: Int,
-        qualifyingDuration: TimeInterval
+        qualifyingDuration: TimeInterval,
+        lightQualifyingDuration: TimeInterval = 0
     ) {
         phase = .exercising
-        hideDim()
         overlayController.dismiss()
+        showDim(opacity: 0.4, blocking: true)
         exercisePanelController.targetBPM = 100
         exercisePanelController.requiredDuration = 60
+        exercisePanelController.lightTargetBPM = ExerciseConfiguration.defaultLightTargetBPM
+        exercisePanelController.lightRequiredDuration = TimeInterval(ExerciseConfiguration.defaultLightQualifyingSeconds)
         exercisePanelController.dailyQuota = ExerciseConfiguration.defaultDailyQuota
         exercisePanelController.boutNumber = 2
         exercisePanelController.bpm = bpm
         exercisePanelController.qualifyingDuration = qualifyingDuration
+        exercisePanelController.lightQualifyingDuration = lightQualifyingDuration
         exercisePanelController.mode = mode
         exercisePanelController.show()
         updateMenuBarDisplay()

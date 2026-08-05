@@ -582,8 +582,8 @@ test("Exercise breaks can be started manually from the menu") {
 
 test("Exercise panel is large and legible at a distance") {
     let source = sourceFileContents()
-    assertTrue(source.contains("NSSize(width: 560, height: 420)"), "The exercise panel should be materially larger")
-    assertTrue(source.contains("Capsule().fill(Palette.suiPurple)"), "Exercise progress should have an explicit coloured fill")
+    assertTrue(source.contains("NSSize(width: 560, height: 470)"), "The exercise panel should be materially larger")
+    assertTrue(source.contains("Capsule().fill(colour.opacity(isFilling ? 1 : 0.45))"), "Exercise progress should have an explicit coloured fill")
     assertTrue(source.contains("Button(\"End session\")"), "The active panel should keep its explicit end action")
     assertTrue(source.contains(".buttonStyle(.bordered)"), "End session should use a standard button affordance")
 }

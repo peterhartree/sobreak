@@ -77,6 +77,8 @@ struct SettingsBehaviorTestRunner {
             ("exercise ledger persists and follows the local day", testExerciseLedger),
             ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
             ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
+            ("exercise light tier credits nested zones and completes either way", testExerciseLightTierProgress),
+            ("exercise configuration sanitises the light tier", testExerciseLightTierConfiguration),
             ("exercise lifecycle preserves the due alert and completes once", testExerciseLifecycle),
             ("exercise terminal paths restore or leave the due flow correctly", testExerciseTerminalPaths),
             ("exercise completion journal reconciles idempotently", testExerciseCompletionRecovery),
@@ -406,6 +408,79 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12.001), false, "Older sample is stale")
     }
 
+    static func testExerciseLightTierProgress() throws {
+        // High target 100 for 3s, light target 80 for 6s.
+        var progress = ExerciseProgressAccumulator(
+            targetBPM: 100, requiredDuration: 3,
+            lightTargetBPM: 80, lightRequiredDuration: 6
+        )
+
+        var update = progress.record(bpm: 85, at: 0)
+        try expectEqual(update.lightQualifyingDuration, 0, "First light sample establishes the anchor")
+        update = progress.record(bpm: 85, at: 1)
+        try expectEqual(update.lightQualifyingDuration, 1, "Light-zone time accrues to the light tier")
+        try expectEqual(update.qualifyingDuration, 0, "Light-zone time earns nothing for the main tier")
+
+        update = progress.record(bpm: 110, at: 2)
+        try expectEqual(update.lightQualifyingDuration, 2, "Time above the main target also credits the light tier")
+        update = progress.record(bpm: 110, at: 3)
+        try expectEqual(update.qualifyingDuration, 1, "The main tier needed its own anchor above target")
+        try expectEqual(update.lightQualifyingDuration, 3, "The light chain continues through the main zone")
+
+        update = progress.record(bpm: 85, at: 4)
+        try expectEqual(update.qualifyingDuration, 1, "Dropping below the main target pauses only that tier")
+        try expectEqual(update.lightQualifyingDuration, 4, "The light chain is unbroken by the drop to light zone")
+
+        update = progress.record(bpm: 85, at: 5)
+        update = progress.record(bpm: 85, at: 6)
+        try expectEqual(update.didComplete, true, "The light tier completes the bout on its own")
+        try expectEqual(update.lightQualifyingDuration, 6, "The light tier is capped at its requirement")
+
+        // The main tier still completes alone when the light tier never fills.
+        var fast = ExerciseProgressAccumulator(
+            targetBPM: 100, requiredDuration: 2,
+            lightTargetBPM: 80, lightRequiredDuration: 600
+        )
+        _ = fast.record(bpm: 105, at: 0)
+        _ = fast.record(bpm: 105, at: 1)
+        let fastDone = fast.record(bpm: 105, at: 2)
+        try expectEqual(fastDone.didComplete, true, "The main tier completes without the light tier")
+
+        // A dip below the light target breaks both chains.
+        var broken = ExerciseProgressAccumulator(
+            targetBPM: 100, requiredDuration: 5,
+            lightTargetBPM: 80, lightRequiredDuration: 10
+        )
+        _ = broken.record(bpm: 90, at: 0)
+        _ = broken.record(bpm: 90, at: 1)
+        _ = broken.record(bpm: 60, at: 2)
+        let rebuilt = broken.record(bpm: 90, at: 3)
+        try expectEqual(rebuilt.lightQualifyingDuration, 1, "A dip below the light target pauses the light tier")
+
+        // Without a light tier the accumulator behaves as before.
+        var single = ExerciseProgressAccumulator(targetBPM: 100, requiredDuration: 2)
+        _ = single.record(bpm: 90, at: 0)
+        let idle = single.record(bpm: 90, at: 100)
+        try expectEqual(idle.lightQualifyingDuration, 0, "An omitted light tier accrues nothing")
+        try expectEqual(idle.didComplete, false, "An omitted light tier cannot complete the bout")
+    }
+
+    static func testExerciseLightTierConfiguration() throws {
+        let defaults = ExerciseConfiguration()
+        try expectEqual(defaults.lightTargetBPM, 80, "Light target defaults to 80 BPM")
+        try expectEqual(defaults.lightQualifyingDuration, 180, "Light qualifying time defaults to 3 minutes")
+
+        let inverted = ExerciseConfiguration(
+            targetBPM: 100, qualifyingDuration: 60,
+            lightTargetBPM: 150, lightQualifyingDuration: 30
+        )
+        try expectEqual(inverted.lightTargetBPM, 100, "Light target clamps to the main target")
+        try expectEqual(inverted.lightQualifyingDuration, 60, "Light time clamps up to the main requirement")
+
+        let corrupt = ExerciseConfiguration(lightQualifyingDuration: .nan)
+        try expectEqual(corrupt.lightQualifyingDuration, 180, "Corrupt light duration falls back to the default")
+    }
+
     static func testExerciseLifecycle() throws {
         var machine = ExerciseSessionStateMachine()
         let alertID = UUID()
@@ -466,7 +541,7 @@ struct SettingsBehaviorTestRunner {
         _ = reconnecting.record(bpm: 105, at: 0, generation: generation)
         _ = reconnecting.record(bpm: 105, at: 1, generation: generation)
         reconnecting.sensorReconnecting(attempt: 1, generation: generation)
-        try expectEqual(reconnecting.state, .reconnecting(attempt: 1, qualifyingDuration: 1), "Reconnect preserves earned progress in memory")
+        try expectEqual(reconnecting.state, .reconnecting(attempt: 1, qualifyingDuration: 1, lightQualifyingDuration: 0), "Reconnect preserves earned progress in memory")
         try expectEqual(reconnecting.sensorFailed(.reconnectExhausted, generation: generation), .showFailure, "Exhaustion exposes explicit failure actions")
         try expectEqual(reconnecting.state, .failed(failure: .reconnectExhausted, qualifyingDuration: 1), "Failure preserves truthful progress only until terminal fallback")
     }

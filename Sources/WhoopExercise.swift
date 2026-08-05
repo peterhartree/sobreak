@@ -12,39 +12,72 @@ struct ExerciseConfiguration: Equatable {
     static let defaultDailyQuota = 3
     static let defaultTargetBPM = 100
     static let defaultQualifyingSeconds = 60
+    static let defaultLightTargetBPM = 80
+    static let defaultLightQualifyingSeconds = 180
 
     static let dailyQuotaRange = 1...24
     static let targetBPMRange = 40...220
     static let qualifyingSecondsRange = 10...600
+    static let lightQualifyingSecondsRange = 10...1800
 
     var isEnabled: Bool
     var allowedSSIDs: [String]
     var dailyQuota: Int
     var targetBPM: Int
     var qualifyingDuration: TimeInterval
+    var lightTargetBPM: Int
+    var lightQualifyingDuration: TimeInterval
 
     init(
         isEnabled: Bool = defaultIsEnabled,
         allowedSSIDs: [String] = defaultAllowedSSIDs,
         dailyQuota: Int = defaultDailyQuota,
         targetBPM: Int = defaultTargetBPM,
-        qualifyingDuration: TimeInterval = TimeInterval(defaultQualifyingSeconds)
+        qualifyingDuration: TimeInterval = TimeInterval(defaultQualifyingSeconds),
+        lightTargetBPM: Int = defaultLightTargetBPM,
+        lightQualifyingDuration: TimeInterval = TimeInterval(defaultLightQualifyingSeconds)
     ) {
         self.isEnabled = isEnabled
         self.allowedSSIDs = Self.sanitisedAllowedSSIDs(allowedSSIDs)
         self.dailyQuota = Self.clamp(dailyQuota, to: Self.dailyQuotaRange)
         self.targetBPM = Self.clamp(targetBPM, to: Self.targetBPMRange)
-        let duration: Int
-        if !qualifyingDuration.isFinite {
-            duration = Self.defaultQualifyingSeconds
-        } else if qualifyingDuration <= TimeInterval(Self.qualifyingSecondsRange.lowerBound) {
-            duration = Self.qualifyingSecondsRange.lowerBound
-        } else if qualifyingDuration >= TimeInterval(Self.qualifyingSecondsRange.upperBound) {
-            duration = Self.qualifyingSecondsRange.upperBound
+        self.qualifyingDuration = Self.sanitisedDuration(
+            qualifyingDuration,
+            fallbackSeconds: Self.defaultQualifyingSeconds,
+            range: Self.qualifyingSecondsRange
+        )
+        // The light tier must sit at or below the main target and require at
+        // least as much time, or it would silently replace the main tier.
+        self.lightTargetBPM = min(
+            Self.clamp(lightTargetBPM, to: Self.targetBPMRange),
+            self.targetBPM
+        )
+        self.lightQualifyingDuration = max(
+            Self.sanitisedDuration(
+                lightQualifyingDuration,
+                fallbackSeconds: Self.defaultLightQualifyingSeconds,
+                range: Self.lightQualifyingSecondsRange
+            ),
+            self.qualifyingDuration
+        )
+    }
+
+    private static func sanitisedDuration(
+        _ value: TimeInterval,
+        fallbackSeconds: Int,
+        range: ClosedRange<Int>
+    ) -> TimeInterval {
+        let seconds: Int
+        if !value.isFinite {
+            seconds = fallbackSeconds
+        } else if value <= TimeInterval(range.lowerBound) {
+            seconds = range.lowerBound
+        } else if value >= TimeInterval(range.upperBound) {
+            seconds = range.upperBound
         } else {
-            duration = Int(qualifyingDuration.rounded())
+            seconds = Int(value.rounded())
         }
-        self.qualifyingDuration = TimeInterval(Self.clamp(duration, to: Self.qualifyingSecondsRange))
+        return TimeInterval(clamp(seconds, to: range))
     }
 
     static func sanitisedAllowedSSIDs(_ entries: [String]) -> [String] {
@@ -233,26 +266,47 @@ final class ExerciseCompletionJournalStore {
 
 struct ExerciseProgressUpdate: Equatable {
     let qualifyingDuration: TimeInterval
+    let lightQualifyingDuration: TimeInterval
     let isComplete: Bool
     let didComplete: Bool
 }
 
 /// Accumulates time only across successive fresh qualifying samples. The
 /// caller supplies monotonic timestamps so wall-clock changes cannot add time.
+///
+/// Two tiers run in parallel: a short requirement above `targetBPM` and a
+/// longer one above `lightTargetBPM`. Samples at or above the main target
+/// credit both tiers, so effort oscillating around the main target still
+/// fills the light bar. Either tier completing completes the bout.
 struct ExerciseProgressAccumulator {
     static let maximumSampleGap: TimeInterval = 2
 
     let targetBPM: Int
     let requiredDuration: TimeInterval
+    let lightTargetBPM: Int
+    let lightRequiredDuration: TimeInterval
 
     private(set) var qualifyingDuration: TimeInterval = 0
+    private(set) var lightQualifyingDuration: TimeInterval = 0
     private(set) var isComplete = false
     private var lastSampleAt: TimeInterval?
     private var lastQualifyingSampleAt: TimeInterval?
+    private var lastLightQualifyingSampleAt: TimeInterval?
 
-    init(targetBPM: Int, requiredDuration: TimeInterval) {
+    /// Omitting the light tier reproduces single-tier behaviour: the light
+    /// requirement is infinite, so only the main tier can complete.
+    init(
+        targetBPM: Int,
+        requiredDuration: TimeInterval,
+        lightTargetBPM: Int = Int.max,
+        lightRequiredDuration: TimeInterval = .infinity
+    ) {
         self.targetBPM = max(1, targetBPM)
         self.requiredDuration = max(0, requiredDuration.isFinite ? requiredDuration : 0)
+        self.lightTargetBPM = min(max(1, lightTargetBPM), self.targetBPM)
+        self.lightRequiredDuration = lightRequiredDuration.isFinite
+            ? max(self.requiredDuration, lightRequiredDuration)
+            : .infinity
     }
 
     mutating func record(bpm: Int, at monotonicTime: TimeInterval) -> ExerciseProgressUpdate {
@@ -263,20 +317,33 @@ struct ExerciseProgressAccumulator {
         }
 
         lastSampleAt = monotonicTime
-        guard bpm >= targetBPM else {
-            lastQualifyingSampleAt = nil
-            return update(didComplete: false)
-        }
 
-        if let previous = lastQualifyingSampleAt {
-            let gap = monotonicTime - previous
-            if gap <= Self.maximumSampleGap {
-                qualifyingDuration = min(requiredDuration, qualifyingDuration + gap)
+        if bpm >= targetBPM {
+            if let previous = lastQualifyingSampleAt {
+                let gap = monotonicTime - previous
+                if gap <= Self.maximumSampleGap {
+                    qualifyingDuration = min(requiredDuration, qualifyingDuration + gap)
+                }
             }
+            lastQualifyingSampleAt = monotonicTime
+        } else {
+            lastQualifyingSampleAt = nil
         }
-        lastQualifyingSampleAt = monotonicTime
 
-        if qualifyingDuration >= requiredDuration {
+        if bpm >= lightTargetBPM {
+            if let previous = lastLightQualifyingSampleAt {
+                let gap = monotonicTime - previous
+                if gap <= Self.maximumSampleGap, lightRequiredDuration.isFinite {
+                    lightQualifyingDuration = min(lightRequiredDuration, lightQualifyingDuration + gap)
+                }
+            }
+            lastLightQualifyingSampleAt = monotonicTime
+        } else {
+            lastLightQualifyingSampleAt = nil
+        }
+
+        if qualifyingDuration >= requiredDuration
+            || (lightRequiredDuration.isFinite && lightQualifyingDuration >= lightRequiredDuration) {
             isComplete = true
             return update(didComplete: true)
         }
@@ -291,6 +358,7 @@ struct ExerciseProgressAccumulator {
     private func update(didComplete: Bool) -> ExerciseProgressUpdate {
         ExerciseProgressUpdate(
             qualifyingDuration: qualifyingDuration,
+            lightQualifyingDuration: lightQualifyingDuration,
             isComplete: isComplete,
             didComplete: didComplete
         )
@@ -301,8 +369,8 @@ enum ExerciseSessionState: Equatable {
     case idle
     case preflighting
     case ready(bpm: Int)
-    case exercising(bpm: Int, qualifyingDuration: TimeInterval)
-    case reconnecting(attempt: Int, qualifyingDuration: TimeInterval)
+    case exercising(bpm: Int, qualifyingDuration: TimeInterval, lightQualifyingDuration: TimeInterval)
+    case reconnecting(attempt: Int, qualifyingDuration: TimeInterval, lightQualifyingDuration: TimeInterval)
     case failed(failure: WhoopFailure, qualifyingDuration: TimeInterval)
     case completed(boutID: UUID)
 }
@@ -370,14 +438,21 @@ struct ExerciseSessionStateMachine {
     mutating func startExercise(
         targetBPM: Int,
         requiredDuration: TimeInterval,
+        lightTargetBPM: Int = Int.max,
+        lightRequiredDuration: TimeInterval = .infinity,
         networkIsStillEligible: Bool,
         generation eventGeneration: Int
     ) -> Bool {
         guard eventGeneration == generation,
               networkIsStillEligible,
               case .ready(let bpm) = state else { return false }
-        progress = ExerciseProgressAccumulator(targetBPM: targetBPM, requiredDuration: requiredDuration)
-        state = .exercising(bpm: bpm, qualifyingDuration: 0)
+        progress = ExerciseProgressAccumulator(
+            targetBPM: targetBPM,
+            requiredDuration: requiredDuration,
+            lightTargetBPM: lightTargetBPM,
+            lightRequiredDuration: lightRequiredDuration
+        )
+        state = .exercising(bpm: bpm, qualifyingDuration: 0, lightQualifyingDuration: 0)
         return true
     }
 
@@ -392,7 +467,11 @@ struct ExerciseSessionStateMachine {
             state = .completed(boutID: boutID)
             return .completed(boutID)
         }
-        state = .exercising(bpm: bpm, qualifyingDuration: update.qualifyingDuration)
+        state = .exercising(
+            bpm: bpm,
+            qualifyingDuration: update.qualifyingDuration,
+            lightQualifyingDuration: update.lightQualifyingDuration
+        )
         return .progress(update)
     }
 
@@ -402,7 +481,8 @@ struct ExerciseSessionStateMachine {
         case .exercising, .reconnecting:
             state = .reconnecting(
                 attempt: max(1, attempt),
-                qualifyingDuration: progress?.qualifyingDuration ?? 0
+                qualifyingDuration: progress?.qualifyingDuration ?? 0,
+                lightQualifyingDuration: progress?.lightQualifyingDuration ?? 0
             )
         default:
             break
@@ -411,7 +491,11 @@ struct ExerciseSessionStateMachine {
 
     mutating func streamResumed(bpm: Int, generation eventGeneration: Int) {
         guard eventGeneration == generation, case .reconnecting = state else { return }
-        state = .exercising(bpm: bpm, qualifyingDuration: progress?.qualifyingDuration ?? 0)
+        state = .exercising(
+            bpm: bpm,
+            qualifyingDuration: progress?.qualifyingDuration ?? 0,
+            lightQualifyingDuration: progress?.lightQualifyingDuration ?? 0
+        )
     }
 
     mutating func sensorFailed(
