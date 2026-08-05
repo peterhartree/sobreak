@@ -1399,7 +1399,8 @@ final class ExercisePanelController: NSObject, ObservableObject, NSWindowDelegat
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.level = .floating
+        // Above the blocking dim (screenSaverWindow − 1) so the panel stays interactive.
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
         self.panel = panel
@@ -2195,6 +2196,10 @@ class SoBreakController: NSObject {
     private var manualExerciseRequestPending = false
     private var manualExerciseSession = false
     private var reminderExerciseOrigin: ReminderExerciseOrigin?
+    private var exerciseKeepAwakeAssertionID: IOPMAssertionID = 0
+    private var exerciseUserActivityAssertionID: IOPMAssertionID = IOPMAssertionID(kIOPMNullAssertionID)
+    private var exerciseKeepAwakeTimer: Timer?
+    private var exerciseZoneAudible = false
     private var permissionSettingsHandOffDestination: PermissionSettingsDestination?
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
@@ -3183,6 +3188,7 @@ class SoBreakController: NSObject {
                     generation: generation
                 )
                 whoopHeartRateClient.beginExerciseStreaming()
+                exerciseZoneAudible = false
                 updateExercisePanelForActive(bpm: bpm, qualifyingDuration: 0)
             } else if reminderExerciseOrigin != nil, let configuration = activeExerciseConfiguration {
                 if !activateExercise(configuration: configuration, generation: generation) {
@@ -3204,6 +3210,9 @@ class SoBreakController: NSObject {
                 completeExerciseBout(id: boutID)
             } else if case .progress(let update) = effect {
                 updateExercisePanelForActive(bpm: bpm, qualifyingDuration: update.qualifyingDuration)
+                if let target = activeExerciseConfiguration?.targetBPM {
+                    updateExerciseZoneSound(inZone: bpm >= target)
+                }
             }
 
         case .reconnecting(let attempt):
@@ -3211,6 +3220,8 @@ class SoBreakController: NSObject {
             exercisePanelController.mode = .reconnecting(attempt: attempt)
             if case .reconnecting(_, let qualifyingDuration) = exerciseSession.state {
                 exercisePanelController.qualifyingDuration = qualifyingDuration
+                // Samples have stopped, so the qualifying chain is about to break.
+                updateExerciseZoneSound(inZone: false)
             }
             exercisePanelController.show()
 
@@ -3267,8 +3278,12 @@ class SoBreakController: NSObject {
         activeExerciseConfiguration = configuration
         retryShouldResumeExercise = false
         phase = .exercising
-        hideDim()
         overlayController.dismiss()
+        // Keep the rest of the screen blocked, exactly as during the due alert:
+        // the exercise panel floats above this dim, everything else is inert.
+        showDim(opacity: 0.4, blocking: true)
+        beginExerciseKeepAwake()
+        exerciseZoneAudible = false
         let startingBPM: Int
         if case .exercising(let bpm, _) = exerciseSession.state {
             startingBPM = bpm
@@ -3302,6 +3317,14 @@ class SoBreakController: NSObject {
         exercisePanelController.qualifyingDuration = qualifyingDuration
     }
 
+    /// Audible cue on zone transitions so the exerciser knows the timer is
+    /// running (or has stopped) without watching the screen.
+    private func updateExerciseZoneSound(inZone: Bool) {
+        guard inZone != exerciseZoneAudible else { return }
+        exerciseZoneAudible = inZone
+        NSSound(named: inZone ? "Ping" : "Basso")?.play()
+    }
+
     private func retryExerciseAfterFailure() {
         guard phase == .exercising,
               let alertID = dueAlertSnapshot?.id ?? exerciseSession.alertID,
@@ -3330,6 +3353,7 @@ class SoBreakController: NSObject {
         let effect = exerciseSession.terminate(reason)
         stopExerciseTransport()
         clearExercisePanelState()
+        hideDim()
         reminderExerciseOrigin = nil
 
         if wasManual {
@@ -3365,6 +3389,7 @@ class SoBreakController: NSObject {
         exerciseSessionGeneration = nil
         exerciseTimeoutTimer?.invalidate()
         exerciseTimeoutTimer = nil
+        endExerciseKeepAwake()
         whoopHeartRateClient.cancel()
     }
 
@@ -3372,6 +3397,52 @@ class SoBreakController: NSObject {
         exercisePanelController.dismiss()
         activeExerciseConfiguration = nil
         retryShouldResumeExercise = false
+    }
+
+    /// A display-sleep assertion alone does not stop the screen saver or the
+    /// auto-lock that follows it, so pair it with periodic user-activity
+    /// declarations while the exercise session is on screen.
+    private func beginExerciseKeepAwake() {
+        if exerciseKeepAwakeAssertionID == 0 {
+            var assertionID: IOPMAssertionID = 0
+            let result = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "SoBreak exercise break" as CFString,
+                &assertionID
+            )
+            if result == kIOReturnSuccess {
+                exerciseKeepAwakeAssertionID = assertionID
+            } else {
+                NSLog("[SoBreak] Display-sleep assertion failed: \(result)")
+            }
+        }
+        declareExerciseUserActivity()
+        exerciseKeepAwakeTimer?.invalidate()
+        exerciseKeepAwakeTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.declareExerciseUserActivity()
+        }
+    }
+
+    private func declareExerciseUserActivity() {
+        IOPMAssertionDeclareUserActivity(
+            "SoBreak exercise break" as CFString,
+            kIOPMUserActiveLocal,
+            &exerciseUserActivityAssertionID
+        )
+    }
+
+    private func endExerciseKeepAwake() {
+        exerciseKeepAwakeTimer?.invalidate()
+        exerciseKeepAwakeTimer = nil
+        if exerciseKeepAwakeAssertionID != 0 {
+            IOPMAssertionRelease(exerciseKeepAwakeAssertionID)
+            exerciseKeepAwakeAssertionID = 0
+        }
+        if exerciseUserActivityAssertionID != IOPMAssertionID(kIOPMNullAssertionID) {
+            IOPMAssertionRelease(exerciseUserActivityAssertionID)
+            exerciseUserActivityAssertionID = IOPMAssertionID(kIOPMNullAssertionID)
+        }
     }
 
     private func completeExerciseBout(id boutID: UUID) {
@@ -3407,6 +3478,7 @@ class SoBreakController: NSObject {
         clearExercisePanelState()
         dueAlertSnapshot = nil
         updateMenuBarDisplay()
+        NSSound(named: "Glass")?.play()
         showConfirmationToast("Bout complete · \(exerciseLedger.completedCount) of \(settings.exerciseDailyQuota) today")
     }
 
