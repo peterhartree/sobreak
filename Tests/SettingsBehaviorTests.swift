@@ -95,6 +95,7 @@ struct SettingsBehaviorTestRunner {
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
+            ("launch decision waits out a currently locked screen", testLaunchDecisionWhileScreenLocked),
             ("launch decision resets on missing or bad state", testLaunchDecisionBadState),
             ("challenge prompt draws distinct known words", testChallengePrompt),
         ]
@@ -861,6 +862,43 @@ struct SettingsBehaviorTestRunner {
             lockResetThreshold: 300
         )
         try expectEqual(decision, .fresh, "Dead ≥ threshold counts as a break")
+    }
+
+    static func testLaunchDecisionWhileScreenLocked() throws {
+        let now = Date()
+        let lockStart = now.addingTimeInterval(-200)
+
+        try expectEqual(
+            PersistedState.launchDecision(
+                now: now, lastAliveAt: now.addingTimeInterval(-10), lockedAt: lockStart,
+                workStartTime: now.addingTimeInterval(-1800), lockResetThreshold: 300,
+                screenIsLocked: true),
+            .waitForUnlock(lockedAt: lockStart),
+            "A relaunch mid-lock keeps the original lock start even under the reset threshold")
+
+        try expectEqual(
+            PersistedState.launchDecision(
+                now: now, lastAliveAt: now.addingTimeInterval(-30), lockedAt: nil,
+                workStartTime: now.addingTimeInterval(-1800), lockResetThreshold: 300,
+                screenIsLocked: true),
+            .waitForUnlock(lockedAt: now.addingTimeInterval(-30)),
+            "A crash before persisting the lock falls back to the last heartbeat")
+
+        try expectEqual(
+            PersistedState.launchDecision(
+                now: now, lastAliveAt: nil, lockedAt: nil,
+                workStartTime: nil, lockResetThreshold: 300,
+                screenIsLocked: true),
+            .waitForUnlock(lockedAt: now),
+            "No persisted state still waits for unlock rather than working through the lock")
+
+        try expectEqual(
+            PersistedState.launchDecision(
+                now: now, lastAliveAt: now.addingTimeInterval(60), lockedAt: now.addingTimeInterval(120),
+                workStartTime: now.addingTimeInterval(-1800), lockResetThreshold: 300,
+                screenIsLocked: true),
+            .waitForUnlock(lockedAt: now),
+            "A future lock timestamp from clock rollback clamps to now")
     }
 
     static func testLaunchDecisionLocked() throws {

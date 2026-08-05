@@ -272,6 +272,10 @@ struct PersistedState {
     enum LaunchDecision: Equatable {
         case fresh
         case resume(shiftWorkStartBy: TimeInterval)
+        /// The screen is locked right now (relaunch mid-lock after a crash,
+        /// update or kickstart): re-arm the lock and let the ordinary unlock
+        /// handler credit the full locked interval.
+        case waitForUnlock(lockedAt: Date)
     }
 
     private enum Keys {
@@ -315,7 +319,15 @@ struct PersistedState {
     /// threshold; a quick kill/relaunch resumes the clock unchanged. Time spent with
     /// the screen locked is credited back, mirroring the live unlock handler.
     static func launchDecision(now: Date, lastAliveAt: Date?, lockedAt: Date?,
-                               workStartTime: Date?, lockResetThreshold: TimeInterval) -> LaunchDecision {
+                               workStartTime: Date?, lockResetThreshold: TimeInterval,
+                               screenIsLocked: Bool = false) -> LaunchDecision {
+        if screenIsLocked {
+            // The lock is still in progress, so no elapsed-time judgement is
+            // possible yet. Keep the earliest credible lock start; a missing
+            // one (crash before persisting) falls back to the last heartbeat.
+            let lockStart = lockedAt ?? lastAliveAt ?? now
+            return .waitForUnlock(lockedAt: min(lockStart, now))
+        }
         guard let workStartTime, workStartTime <= now else { return .fresh }
         if let lockedAt {
             let gap = now.timeIntervalSince(lockedAt)
@@ -2410,8 +2422,25 @@ class SoBreakController: NSObject {
             lastAliveAt: saved.lastAliveAt,
             lockedAt: saved.lockedAt,
             workStartTime: saved.workStartTime,
-            lockResetThreshold: settings.lockResetThreshold
+            lockResetThreshold: settings.lockResetThreshold,
+            screenIsLocked: Self.sessionScreenIsLocked
         )
+
+        if case .waitForUnlock(let lockStart) = decision {
+            workStartTime = saved.workStartTime
+            activeWorkDuration = saved.activeWorkDuration
+            activeAmberLeadTime = saved.activeAmberLeadTime
+            pomodoroStartTime = saved.pomodoroStart
+            customWorkDuration = saved.pomodoroDuration
+            lockedAt = lockStart
+            phase = .idle
+            NSLog("[SoBreak] Launched while the screen is locked — waiting for unlock (locked since \(lockStart))")
+            updatePomodoroMenuItems()
+            updateMenuBarDisplay()
+            persistState()
+            return true
+        }
+
         guard case .resume(let shift) = decision, let start = saved.workStartTime else {
             return false
         }
@@ -2442,6 +2471,16 @@ class SoBreakController: NSObject {
         updateMenuBarDisplay()
         persistState()
         return true
+    }
+
+    /// True when the login session's screen is locked right now. Launching
+    /// mid-lock happens after crashes, updates and kickstarts; distributed
+    /// lock notifications never replay, so this must be probed directly.
+    private static var sessionScreenIsLocked: Bool {
+        guard let dictionary = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return (dictionary["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
     }
 
     private func observeSettings() {
