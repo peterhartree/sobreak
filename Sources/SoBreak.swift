@@ -70,6 +70,7 @@ final class AppSettings: ObservableObject {
         static let firstSnoozeConfirmationSeconds = prefix + "settings.firstSnoozeConfirmationSeconds"
         static let repeatedSnoozeConfirmationSeconds = prefix + "settings.repeatedSnoozeConfirmationSeconds"
         static let exerciseEnabled = prefix + "settings.exerciseEnabled"
+        static let exerciseForceAtHome = prefix + "settings.exerciseForceAtHome"
         static let exerciseAllowedSSIDs = prefix + "settings.exerciseAllowedSSIDs"
         static let exerciseDailyQuota = prefix + "settings.exerciseDailyQuota"
         static let exerciseTargetBPM = prefix + "settings.exerciseTargetBPM"
@@ -97,6 +98,7 @@ final class AppSettings: ObservableObject {
     @Published var firstSnoozeConfirmationSeconds: Double { didSet { save(Keys.firstSnoozeConfirmationSeconds, firstSnoozeConfirmationSeconds) } }
     @Published var repeatedSnoozeConfirmationSeconds: Double { didSet { save(Keys.repeatedSnoozeConfirmationSeconds, repeatedSnoozeConfirmationSeconds) } }
     @Published var exerciseEnabled: Bool { didSet { save(Keys.exerciseEnabled, exerciseEnabled) } }
+    @Published var exerciseForceAtHome: Bool { didSet { save(Keys.exerciseForceAtHome, exerciseForceAtHome) } }
     @Published var exerciseAllowedSSIDs: [String] { didSet { save(Keys.exerciseAllowedSSIDs, ExerciseConfiguration.sanitisedAllowedSSIDs(exerciseAllowedSSIDs)) } }
     @Published var exerciseDailyQuota: Int { didSet { save(Keys.exerciseDailyQuota, exerciseDailyQuota) } }
     @Published var exerciseTargetBPM: Int { didSet { save(Keys.exerciseTargetBPM, exerciseTargetBPM) } }
@@ -122,6 +124,7 @@ final class AppSettings: ObservableObject {
         firstSnoozeConfirmationSeconds = Self.double(defaults, Keys.firstSnoozeConfirmationSeconds, Config.firstSnoozeConfirmationDelay, 0...30)
         repeatedSnoozeConfirmationSeconds = Self.double(defaults, Keys.repeatedSnoozeConfirmationSeconds, Config.repeatedSnoozeConfirmationDelay, 0...30)
         exerciseEnabled = Self.bool(defaults, Keys.exerciseEnabled, ExerciseConfiguration.defaultIsEnabled)
+        exerciseForceAtHome = Self.bool(defaults, Keys.exerciseForceAtHome, ExerciseConfiguration.defaultForceAtHome)
         exerciseAllowedSSIDs = Self.stringArray(defaults, Keys.exerciseAllowedSSIDs, ExerciseConfiguration.defaultAllowedSSIDs)
         exerciseDailyQuota = Self.int(defaults, Keys.exerciseDailyQuota, ExerciseConfiguration.defaultDailyQuota, ExerciseConfiguration.dailyQuotaRange)
         exerciseTargetBPM = Self.int(defaults, Keys.exerciseTargetBPM, ExerciseConfiguration.defaultTargetBPM, ExerciseConfiguration.targetBPMRange)
@@ -148,6 +151,7 @@ final class AppSettings: ObservableObject {
     var exerciseConfiguration: ExerciseConfiguration {
         ExerciseConfiguration(
             isEnabled: exerciseEnabled,
+            forceAtHome: exerciseForceAtHome,
             allowedSSIDs: exerciseAllowedSSIDs,
             dailyQuota: exerciseDailyQuota,
             targetBPM: exerciseTargetBPM,
@@ -174,6 +178,7 @@ final class AppSettings: ObservableObject {
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
         exerciseEnabled = ExerciseConfiguration.defaultIsEnabled
+        exerciseForceAtHome = ExerciseConfiguration.defaultForceAtHome
         exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
@@ -245,6 +250,7 @@ final class AppSettings: ObservableObject {
 
     private func persistSanitisedExerciseSettings() {
         save(Keys.exerciseEnabled, exerciseEnabled)
+        save(Keys.exerciseForceAtHome, exerciseForceAtHome)
         save(Keys.exerciseAllowedSSIDs, exerciseAllowedSSIDs)
         save(Keys.exerciseDailyQuota, exerciseDailyQuota)
         save(Keys.exerciseTargetBPM, exerciseTargetBPM)
@@ -436,6 +442,7 @@ struct SettingsSnapshot: Equatable {
     var firstSnoozeConfirmationSeconds: Double
     var repeatedSnoozeConfirmationSeconds: Double
     var exerciseEnabled: Bool
+    var exerciseForceAtHome: Bool
     var exerciseAllowedSSIDs: [String]
     var exerciseDailyQuota: Int
     var exerciseTargetBPM: Int
@@ -460,6 +467,7 @@ struct SettingsSnapshot: Equatable {
         firstSnoozeConfirmationSeconds = settings.firstSnoozeConfirmationSeconds
         repeatedSnoozeConfirmationSeconds = settings.repeatedSnoozeConfirmationSeconds
         exerciseEnabled = settings.exerciseEnabled
+        exerciseForceAtHome = settings.exerciseForceAtHome
         exerciseAllowedSSIDs = settings.exerciseAllowedSSIDs
         exerciseDailyQuota = settings.exerciseDailyQuota
         exerciseTargetBPM = settings.exerciseTargetBPM
@@ -485,6 +493,7 @@ struct SettingsSnapshot: Equatable {
         firstSnoozeConfirmationSeconds = Config.firstSnoozeConfirmationDelay
         repeatedSnoozeConfirmationSeconds = Config.repeatedSnoozeConfirmationDelay
         exerciseEnabled = ExerciseConfiguration.defaultIsEnabled
+        exerciseForceAtHome = ExerciseConfiguration.defaultForceAtHome
         exerciseAllowedSSIDs = ExerciseConfiguration.defaultAllowedSSIDs
         exerciseDailyQuota = ExerciseConfiguration.defaultDailyQuota
         exerciseTargetBPM = ExerciseConfiguration.defaultTargetBPM
@@ -512,6 +521,7 @@ struct SettingsSnapshot: Equatable {
         settings.firstSnoozeConfirmationSeconds = firstSnoozeConfirmationSeconds
         settings.repeatedSnoozeConfirmationSeconds = repeatedSnoozeConfirmationSeconds
         settings.exerciseEnabled = exerciseEnabled
+        settings.exerciseForceAtHome = exerciseForceAtHome
         settings.exerciseAllowedSSIDs = exerciseAllowedSSIDs
         settings.exerciseDailyQuota = exerciseDailyQuota
         settings.exerciseTargetBPM = exerciseTargetBPM
@@ -523,6 +533,7 @@ struct SettingsSnapshot: Equatable {
     var exerciseConfiguration: ExerciseConfiguration {
         ExerciseConfiguration(
             isEnabled: exerciseEnabled,
+            forceAtHome: exerciseForceAtHome,
             allowedSSIDs: exerciseAllowedSSIDs,
             dailyQuota: exerciseDailyQuota,
             targetBPM: exerciseTargetBPM,
@@ -558,6 +569,7 @@ enum SettingsGate {
         Rule(label: "Later snooze unlock delay", increaseWeakens: false, unit: "sec", value: { $0.repeatedSnoozeConfirmationSeconds }),
         Rule(label: "Reset after screen locked for", increaseWeakens: false, unit: "min", value: { $0.lockResetMinutes }),
         Rule(label: "Play reminder sounds", increaseWeakens: false, unit: "", value: { $0.soundEnabled ? 1 : 0 }),
+        Rule(label: "Force exercise breaks when at home", increaseWeakens: false, unit: "", value: { $0.exerciseForceAtHome ? 1 : 0 }),
     ]
 
     /// Human-readable descriptions of the changes that weaken enforcement, or
@@ -1983,11 +1995,12 @@ struct SettingsView: View {
 
     private var exerciseSetupCard: some View {
         SettingsSection(title: "Exercise setup") {
-            Toggle("Offer exercise breaks at home", isOn: $draft.exerciseEnabled)
+            Toggle("Offer exercise breaks", isOn: $draft.exerciseEnabled)
+            Toggle("Force exercise breaks when at home", isOn: $draft.exerciseForceAtHome)
 
-            TextField("Allowed Wi-Fi networks", text: $allowedSSIDsText)
+            TextField("Home Wi-Fi networks", text: $allowedSSIDsText)
             .textFieldStyle(.roundedBorder)
-            .accessibilityHint("Comma-separated exact network names")
+            .accessibilityHint("Comma-separated exact network names. On these networks, forcing replaces the ordinary break.")
             .onChange(of: allowedSSIDsText) { value in
                 draft.exerciseAllowedSSIDs = ExerciseConfiguration.sanitisedAllowedSSIDs(
                     value.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
@@ -3116,11 +3129,6 @@ class SoBreakController: NSObject {
             showConfirmationToast("Exercise goal complete · \(configuration.dailyQuota) of \(configuration.dailyQuota) today")
             return
         }
-        let currentSSID = homeNetworkService.refreshWithoutPrompt()
-        guard let currentSSID, configuration.allowedSSIDs.contains(currentSSID) else {
-            showConfirmationToast("Exercise breaks are available only on an allowed Wi-Fi network")
-            return
-        }
         guard whoopHeartRateClient.hasBinding else {
             showConfirmationToast("Set up WHOOP in Settings first")
             return
@@ -3137,6 +3145,11 @@ class SoBreakController: NSObject {
 
     private func configureExercisePromptForCurrentReminder() {
         resetExerciseAlertPresentation()
+        // Re-establish the default so a forcing decision from an earlier
+        // refresh cannot leave the alert without an ordinary break action.
+        if phase == .alertShown {
+            overlayController.showTakeBreak = true
+        }
         let configuration = settings.exerciseConfiguration
         guard configuration.isEnabled else { return }
         guard exerciseLedger.completedCount < configuration.dailyQuota else {
@@ -3144,32 +3157,29 @@ class SoBreakController: NSObject {
             return
         }
 
-        let currentSSID = homeNetworkService.refreshWithoutPrompt()
-        guard let currentSSID, configuration.allowedSSIDs.contains(currentSSID) else {
-            let network = configuration.allowedSSIDs.first ?? "your home Wi-Fi"
-            overlayController.exerciseFooter = homeNetworkService.status.exerciseUnavailabilityText(
-                allowedNetwork: network
-            )
-            configurePermissionSettingsAction(
-                for: homeNetworkService.status.permissionSettingsDestination
-            )
-            return
-        }
-
         let boutNumber = min(exerciseLedger.completedCount + 1, configuration.dailyQuota)
         overlayController.showStartExercise = true
         overlayController.exerciseFooter = "Exercise bout \(boutNumber) of \(configuration.dailyQuota)"
         overlayController.onStartExercise = { [weak self] in self?.startExerciseFromReminder() }
+
+        // Forcing drops the ordinary break action, so it requires a working
+        // WHOOP binding as well as the home network.
+        if phase == .alertShown,
+           whoopHeartRateClient.hasBinding,
+           ExerciseEligibility.shouldForce(
+               configuration: configuration,
+               currentSSID: homeNetworkService.refreshWithoutPrompt()
+           ) {
+            overlayController.showTakeBreak = false
+        }
     }
 
     private func startExerciseFromReminder() {
         guard phase == .alertShown || phase == .nagging else { return }
 
         let configuration = settings.exerciseConfiguration
-        let currentSSID = homeNetworkService.refreshWithoutPrompt()
         guard ExerciseEligibility.isEligible(
             configuration: configuration,
-            currentSSID: currentSSID,
             completedBouts: exerciseLedger.completedCount
         ) else {
             configureExercisePromptForCurrentReminder()
@@ -3254,7 +3264,7 @@ class SoBreakController: NSObject {
                     manualExerciseSession = true
                 } else {
                     cancelExerciseOpportunity(reason: .ended)
-                    showConfirmationToast("Exercise break is no longer available here")
+                    showConfirmationToast("Exercise break is no longer available")
                 }
                 updatePomodoroMenuItems()
             } else if retryShouldResumeExercise, let configuration = activeExerciseConfiguration {
@@ -3264,7 +3274,7 @@ class SoBreakController: NSObject {
                     requiredDuration: configuration.qualifyingDuration,
                     lightTargetBPM: configuration.lightTargetBPM,
                     lightRequiredDuration: configuration.lightQualifyingDuration,
-                    networkIsStillEligible: true,
+                    isStillEligible: true,
                     generation: generation
                 )
                 whoopHeartRateClient.beginExerciseStreaming()
@@ -3350,10 +3360,8 @@ class SoBreakController: NSObject {
 
     @discardableResult
     private func activateExercise(configuration: ExerciseConfiguration, generation: Int) -> Bool {
-        let currentSSID = homeNetworkService.refreshWithoutPrompt()
         let remainsEligible = ExerciseEligibility.isEligible(
             configuration: configuration,
-            currentSSID: currentSSID,
             completedBouts: exerciseLedger.completedCount
         )
         guard exerciseSession.startExercise(
@@ -3361,7 +3369,7 @@ class SoBreakController: NSObject {
             requiredDuration: configuration.qualifyingDuration,
             lightTargetBPM: configuration.lightTargetBPM,
             lightRequiredDuration: configuration.lightQualifyingDuration,
-            networkIsStillEligible: remainsEligible,
+            isStillEligible: remainsEligible,
             generation: generation
         ) else { return false }
 

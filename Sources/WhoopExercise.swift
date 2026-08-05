@@ -8,6 +8,7 @@ import CoreWLAN
 /// to snapshot the prescription for an active session.
 struct ExerciseConfiguration: Equatable {
     static let defaultIsEnabled = true
+    static let defaultForceAtHome = false
     static let defaultAllowedSSIDs = ["EXAMPLEWIFI"]
     static let defaultDailyQuota = 3
     static let defaultTargetBPM = 100
@@ -21,6 +22,7 @@ struct ExerciseConfiguration: Equatable {
     static let lightQualifyingSecondsRange = 10...1800
 
     var isEnabled: Bool
+    var forceAtHome: Bool
     var allowedSSIDs: [String]
     var dailyQuota: Int
     var targetBPM: Int
@@ -30,6 +32,7 @@ struct ExerciseConfiguration: Equatable {
 
     init(
         isEnabled: Bool = defaultIsEnabled,
+        forceAtHome: Bool = defaultForceAtHome,
         allowedSSIDs: [String] = defaultAllowedSSIDs,
         dailyQuota: Int = defaultDailyQuota,
         targetBPM: Int = defaultTargetBPM,
@@ -38,6 +41,7 @@ struct ExerciseConfiguration: Equatable {
         lightQualifyingDuration: TimeInterval = TimeInterval(defaultLightQualifyingSeconds)
     ) {
         self.isEnabled = isEnabled
+        self.forceAtHome = forceAtHome
         self.allowedSSIDs = Self.sanitisedAllowedSSIDs(allowedSSIDs)
         self.dailyQuota = Self.clamp(dailyQuota, to: Self.dailyQuotaRange)
         self.targetBPM = Self.clamp(targetBPM, to: Self.targetBPMRange)
@@ -95,18 +99,23 @@ struct ExerciseConfiguration: Equatable {
 }
 
 enum ExerciseEligibility {
+    /// Exercise breaks are offered anywhere; the Wi-Fi allow-list gates only
+    /// the forcing mode below.
     static func isEligible(
         configuration: ExerciseConfiguration,
-        currentSSID: String?,
         completedBouts: Int
     ) -> Bool {
-        guard configuration.isEnabled,
-              let currentSSID,
-              configuration.allowedSSIDs.contains(currentSSID),
-              completedBouts < configuration.dailyQuota else {
-            return false
-        }
-        return true
+        configuration.isEnabled && completedBouts < configuration.dailyQuota
+    }
+
+    /// Forcing replaces the ordinary break with an exercise-only prompt, so
+    /// it fails open: an unknown or unlisted network never forces.
+    static func shouldForce(
+        configuration: ExerciseConfiguration,
+        currentSSID: String?
+    ) -> Bool {
+        guard configuration.forceAtHome, let currentSSID else { return false }
+        return configuration.allowedSSIDs.contains(currentSSID)
     }
 }
 
@@ -440,11 +449,11 @@ struct ExerciseSessionStateMachine {
         requiredDuration: TimeInterval,
         lightTargetBPM: Int = Int.max,
         lightRequiredDuration: TimeInterval = .infinity,
-        networkIsStillEligible: Bool,
+        isStillEligible: Bool,
         generation eventGeneration: Int
     ) -> Bool {
         guard eventGeneration == generation,
-              networkIsStillEligible,
+              isStillEligible,
               case .ready(let bpm) = state else { return false }
         progress = ExerciseProgressAccumulator(
             targetBPM: targetBPM,
@@ -926,17 +935,6 @@ enum HomeNetworkStatus: Equatable {
         case .restricted: return "Location permission is restricted"
         case .unavailable: return "Current Wi-Fi network is unavailable"
         case .available(let ssid): return "Current Wi-Fi: \(ssid)"
-        }
-    }
-
-    func exerciseUnavailabilityText(allowedNetwork: String) -> String {
-        switch self {
-        case .notChecked: return "Exercise break unavailable—Wi-Fi not checked"
-        case .needsPermission: return "Exercise break unavailable—Location access needed"
-        case .denied: return "Exercise break unavailable—Location access is off"
-        case .restricted: return "Exercise break unavailable—Location access is restricted"
-        case .unavailable: return "Exercise break unavailable—Wi-Fi name unavailable"
-        case .available: return "Exercise break unavailable—not on \(allowedNetwork)"
         }
     }
 

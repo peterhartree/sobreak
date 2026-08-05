@@ -64,11 +64,11 @@ The app resets its timer once your screen has been locked for a few minutes, so 
 ### Experimental WHOOP setup
 
 1. Enable **HR Broadcast** in the WHOOP app and keep wearing the band.
-2. Open So Break Settings, confirm **Offer exercise breaks at home** is enabled, and leave `EXAMPLEWIFI` in the allowed-network field.
+2. Open So Break Settings, confirm **Offer exercise breaks** is enabled, and leave `EXAMPLEWIFI` in the home-network field.
 3. Select **Check setup** and allow Bluetooth and Location access. Location is required by macOS to read the current connected Wi-Fi name.
 4. Wait for the current network and live BPM to appear, then save the settings.
 
-Eligible break alerts show **Start exercise break** immediately and connect to WHOOP only after it is selected. Off-network alerts explain that exercise is unavailable because the Mac is not on an allowed home Wi-Fi network. The default bout completes on either tier: 60 cumulative seconds at or above 100 BPM (fast track), or 180 cumulative seconds at or above 70 BPM (steady—light movement such as dancing). Time above 100 BPM credits both tiers. Up to three bouts per local day. Ending, closing or timing out returns to the same normal break without credit.
+Break alerts show **Start exercise break** on any network and connect to WHOOP only after it is selected. **Force exercise breaks when at home** removes the ordinary **Take a break** action whenever the Mac is on a listed home Wi-Fi network (and a WHOOP is bound); off those networks, or when the network cannot be read, both actions appear as usual. The default bout completes on either tier: 60 cumulative seconds at or above 100 BPM (fast track), or 180 cumulative seconds at or above 70 BPM (steady—light movement such as dancing). Time above 100 BPM credits both tiers. Up to three bouts per local day. Ending, closing or timing out returns to the same normal break without credit.
 
 HR Broadcast uses additional radio activity and may reduce WHOOP battery life. So Break limits its connection to eligible alert checks and active exercise sessions, and disconnects afterwards.
 

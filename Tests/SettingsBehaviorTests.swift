@@ -73,7 +73,7 @@ struct SettingsBehaviorTestRunner {
             ("exercise defaults and reset are durable", testExerciseDefaultsAndReset),
             ("exercise settings persist and sanitise", testExercisePersistenceAndSanitisation),
             ("exercise settings bypass the weakening gate", testExerciseSettingsBypassGate),
-            ("exercise eligibility uses exact SSID and quota", testExerciseEligibility),
+            ("exercise eligibility uses quota; forcing uses the exact home SSID", testExerciseEligibility),
             ("exercise ledger persists and follows the local day", testExerciseLedger),
             ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
             ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
@@ -91,7 +91,6 @@ struct SettingsBehaviorTestRunner {
             ("WHOOP post-connect setup failure waits for disconnect", testWhoopReconnectSetupFailure),
             ("WHOOP timer seam is monotonic and cancellable", testWhoopScheduler),
             ("SSID access is explicit and fail closed", testSSIDAccessPolicy),
-            ("SSID failures produce accurate reminder errors", testSSIDFailureMessages),
             ("permission failures route to the relevant settings pane", testPermissionSettingsDestinations),
             ("launch decision resumes after quick relaunch", testLaunchDecisionQuickRelaunch),
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
@@ -310,6 +309,7 @@ struct SettingsBehaviorTestRunner {
     static func testExerciseEligibility() throws {
         let enabled = ExerciseConfiguration(
             isEnabled: true,
+            forceAtHome: true,
             allowedSSIDs: ["EXAMPLEWIFI"],
             dailyQuota: 4,
             targetBPM: 100,
@@ -318,11 +318,18 @@ struct SettingsBehaviorTestRunner {
         var disabled = enabled
         disabled.isEnabled = false
 
-        try expectEqual(ExerciseEligibility.isEligible(configuration: disabled, currentSSID: "EXAMPLEWIFI", completedBouts: 0), false, "Disabled feature is ineligible")
-        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: nil, completedBouts: 0), false, "Missing SSID is ineligible")
-        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "examplewifi", completedBouts: 0), false, "SSID matching is case-sensitive")
-        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "EXAMPLEWIFI", completedBouts: 4), false, "Exhausted quota is ineligible")
-        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, currentSSID: "EXAMPLEWIFI", completedBouts: 3), true, "Exact allowed SSID below quota is eligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: disabled, completedBouts: 0), false, "Disabled feature is ineligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, completedBouts: 0), true, "Eligibility no longer depends on the network")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, completedBouts: 4), false, "Exhausted quota is ineligible")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: enabled, completedBouts: 3), true, "Below quota is eligible")
+
+        var notForcing = enabled
+        notForcing.forceAtHome = false
+        try expectEqual(ExerciseEligibility.shouldForce(configuration: notForcing, currentSSID: "EXAMPLEWIFI"), false, "Forcing requires the setting to be on")
+        try expectEqual(ExerciseEligibility.shouldForce(configuration: enabled, currentSSID: nil), false, "An unknown network never forces")
+        try expectEqual(ExerciseEligibility.shouldForce(configuration: enabled, currentSSID: "examplewifi"), false, "Forcing SSID matching is case-sensitive")
+        try expectEqual(ExerciseEligibility.shouldForce(configuration: enabled, currentSSID: "OTHER"), false, "An away network never forces")
+        try expectEqual(ExerciseEligibility.shouldForce(configuration: enabled, currentSSID: "EXAMPLEWIFI"), true, "The exact home network forces when enabled")
     }
 
     static func testExerciseLedger() throws {
@@ -369,7 +376,7 @@ struct SettingsBehaviorTestRunner {
 
         let loweredQuota = ExerciseConfiguration(isEnabled: true, allowedSSIDs: ["EXAMPLEWIFI"], dailyQuota: 1, targetBPM: 100, qualifyingDuration: 60)
         try expectEqual(ledger.completedCount, 2, "Lowering quota does not rewrite the ledger")
-        try expectEqual(ExerciseEligibility.isEligible(configuration: loweredQuota, currentSSID: "EXAMPLEWIFI", completedBouts: ledger.completedCount), false, "Lowered quota is exhausted")
+        try expectEqual(ExerciseEligibility.isEligible(configuration: loweredQuota, completedBouts: ledger.completedCount), false, "Lowered quota is exhausted")
 
         let localDay = ExerciseDailyLedger.localDayIdentifier(for: now, calendar: calendar)
         let negativeData = try JSONSerialization.data(withJSONObject: [
@@ -491,9 +498,9 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(machine.state, .preflighting, "A stale callback cannot make exercise available")
         machine.sensorReady(bpm: 72, generation: generation)
         try expectEqual(machine.state, .ready(bpm: 72), "A fresh sample makes exercise available")
-        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, networkIsStillEligible: false, generation: generation), false, "Start rechecks the home network")
-        try expectEqual(machine.state, .ready(bpm: 72), "A failed network recheck leaves the original alert ready to restore")
-        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, networkIsStillEligible: true, generation: generation), true, "An eligible ready session starts")
+        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, isStillEligible: false, generation: generation), false, "Start rechecks eligibility")
+        try expectEqual(machine.state, .ready(bpm: 72), "A failed eligibility recheck leaves the original alert ready to restore")
+        try expectEqual(machine.startExercise(targetBPM: 100, requiredDuration: 3, isStillEligible: true, generation: generation), true, "An eligible ready session starts")
 
         _ = machine.record(bpm: 100, at: 0, generation: generation)
         _ = machine.record(bpm: 110, at: 1, generation: generation)
@@ -519,7 +526,7 @@ struct SettingsBehaviorTestRunner {
             var machine = ExerciseSessionStateMachine()
             let generation = machine.beginPreflight(alertID: UUID(), snoozeCount: 3)
             machine.sensorReady(bpm: 80, generation: generation)
-            _ = machine.startExercise(targetBPM: 100, requiredDuration: 60, networkIsStillEligible: true, generation: generation)
+            _ = machine.startExercise(targetBPM: 100, requiredDuration: 60, isStillEligible: true, generation: generation)
             _ = machine.record(bpm: 120, at: 0, generation: generation)
             _ = machine.record(bpm: 120, at: 1, generation: generation)
             try expectEqual(machine.terminate(reason), .restoreDueAlert, "\(reason) restores the due alert")
@@ -537,7 +544,7 @@ struct SettingsBehaviorTestRunner {
         var reconnecting = ExerciseSessionStateMachine()
         let generation = reconnecting.beginPreflight(alertID: UUID(), snoozeCount: 0)
         reconnecting.sensorReady(bpm: 101, generation: generation)
-        _ = reconnecting.startExercise(targetBPM: 100, requiredDuration: 60, networkIsStillEligible: true, generation: generation)
+        _ = reconnecting.startExercise(targetBPM: 100, requiredDuration: 60, isStillEligible: true, generation: generation)
         _ = reconnecting.record(bpm: 105, at: 0, generation: generation)
         _ = reconnecting.record(bpm: 105, at: 1, generation: generation)
         reconnecting.sensorReconnecting(attempt: 1, generation: generation)
@@ -817,17 +824,6 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: nil), .unavailable, "Authorised but redacted SSID fails closed")
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: ""), .unavailable, "Disconnected Wi-Fi fails closed")
         try expectEqual(HomeNetworkAccessPolicy.status(permission: .authorised, currentSSID: "EXAMPLEWIFI"), .available(ssid: "EXAMPLEWIFI"), "Authorised current interface reports its exact SSID")
-    }
-
-    static func testSSIDFailureMessages() throws {
-        let allowedNetwork = "EXAMPLEWIFI"
-
-        try expectEqual(HomeNetworkStatus.notChecked.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Wi-Fi not checked", "An unchecked network is not reported as a mismatch")
-        try expectEqual(HomeNetworkStatus.needsPermission.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access needed", "Missing permission is actionable")
-        try expectEqual(HomeNetworkStatus.denied.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access is off", "Denied permission is reported accurately")
-        try expectEqual(HomeNetworkStatus.restricted.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Location access is restricted", "Restricted permission is reported accurately")
-        try expectEqual(HomeNetworkStatus.unavailable.exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—Wi-Fi name unavailable", "A redacted or disconnected SSID is reported accurately")
-        try expectEqual(HomeNetworkStatus.available(ssid: "OTHER").exerciseUnavailabilityText(allowedNetwork: allowedNetwork), "Exercise break unavailable—not on EXAMPLEWIFI", "A known different network is still reported as a mismatch")
     }
 
     static func testPermissionSettingsDestinations() throws {

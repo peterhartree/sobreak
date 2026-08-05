@@ -540,17 +540,18 @@ test("Exercise UI stays optional, non-blocking and dismissible") {
     assertTrue(source.contains("styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel]"), "The live panel should be closable without blocking other apps")
     assertTrue(source.contains("Button(\"End session\")"), "Active and reconnecting sessions should expose an end action")
     assertTrue(source.contains("Button(\"Take normal break\")"), "Sensor failure should retain the ordinary break path")
-    assertTrue(source.contains("TextField(\"Allowed Wi-Fi networks\""), "Settings should expose the editable allow-list")
+    assertTrue(source.contains("TextField(\"Home Wi-Fi networks\""), "Settings should expose the editable home-network list")
     assertTrue(source.contains("--show-exercise-preview"), "Debug builds should expose a deterministic exercise preview")
 }
 
-test("Break reminders explain exercise availability before connecting to WHOOP") {
+test("Break reminders offer exercise anywhere; forcing is gated on the home network") {
     let source = sourceFileContents()
     let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
     assertTrue(source.contains("configureExercisePromptForCurrentReminder()"), "Reminder presentation should decide exercise visibility without Bluetooth")
-    assertTrue(whoopSource.contains("Exercise break unavailable—not on"), "Off-network reminders should explain why exercise is absent")
-    assertTrue(whoopSource.contains("Exercise break unavailable—Location access is off"), "Denied Location access should not be reported as a network mismatch")
-    assertTrue(whoopSource.contains("Exercise break unavailable—Wi-Fi name unavailable"), "An unreadable Wi-Fi name should be reported accurately")
+    assertTrue(whoopSource.contains("static func shouldForce("), "Forcing should have a dedicated platform-independent gate")
+    assertTrue(whoopSource.contains("guard configuration.forceAtHome, let currentSSID else { return false }"), "Forcing should fail open off the home network")
+    assertTrue(source.contains("overlayController.showTakeBreak = false"), "Forcing should be able to remove the ordinary break action")
+    assertTrue(source.contains("whoopHeartRateClient.hasBinding,"), "Forcing should require a working WHOOP binding")
     assertTrue(source.contains("private func startExerciseFromReminder()"), "Selecting the visible action should own the deferred WHOOP connection")
     assertTrue(source.contains("reminderExerciseOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
     assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")
@@ -560,7 +561,6 @@ test("Permission failures expose the relevant macOS settings action") {
     let source = sourceFileContents()
     assertTrue(source.contains("permissionSettingsButtonTitle"), "The reminder should carry an optional permission-recovery action")
     assertTrue(source.contains("controller.onOpenPermissionSettings?()"), "The recovery button should invoke its configured settings action")
-    assertTrue(source.contains("homeNetworkService.status.permissionSettingsDestination"), "Location failures should configure the settings action")
     assertTrue(source.contains("failure.permissionSettingsDestination"), "Bluetooth failures should configure the settings action")
     assertTrue(source.contains("openPermissionSettings(destination)"), "The action should route through the reminder hand-off")
     assertTrue(source.contains("overlayController.dismiss()"), "The hand-off should move the reminder out of the privacy pane's way")
