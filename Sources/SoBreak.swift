@@ -38,7 +38,7 @@ struct Config {
     #if DEBUG
     static let maxMediaDeferral: TimeInterval = 30       // short cap for testing
     #else
-    static let maxMediaDeferral: TimeInterval = 1800     // media can defer a due break by at most 30 min
+    static let maxMediaDeferral: TimeInterval = 10800    // media can defer a due break by at most 3 h (movie-length)
     #endif
 }
 

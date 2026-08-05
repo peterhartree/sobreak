@@ -41,6 +41,7 @@ swiftc \
     -framework CoreBluetooth \
     -framework CoreWLAN \
     -framework CoreLocation \
+    -framework CoreAudio \
     -o "$MACOS/$APP_NAME" \
     "$SCRIPT_DIR/Sources/WhoopExercise.swift" \
     "$SCRIPT_DIR/Sources/SoBreak.swift"

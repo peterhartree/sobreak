@@ -11,7 +11,7 @@ A menu bar break reminder for macOS. Nudges you to take a break after an hour of
 - **Hourly reminders** — after 60 minutes of screen time, a friendly doge appears suggesting a break
 - **Snooze** — dismiss with a 10-minute (then 5-minute) snooze; messages escalate the longer you go
 - **Grace period** — "Take a break" starts a 2-minute countdown to wrap up, then prompts you to lock your screen
-- **Media-aware** — defers alerts while you're on a video call or watching something (capped at 30 minutes past the deadline)
+- **Media-aware** — defers alerts while you're on a video call or watching something (capped at 3 hours past the deadline)
 - **Focus timers** — start short or long focused work timers via the menu bar or Cmd+Option+T; a focus timer can bring a break forward but never push it back
 - **Screen lock detection** — the timer resets automatically after the screen has been locked for a few minutes
 - **Configurable timings** — adjust session length, warnings, snoozes, wrap-up time, media deferral, sounds, and focus timer presets from Settings
@@ -77,7 +77,7 @@ So Break stores the configured network allow-list, the bound Bluetooth identifie
 ## Development
 
 - `./build.sh` — release build; `./build.sh --debug` — 5-second work timer and short caps for testing (Cmd+Option+D debug preview exists in debug builds only)
-- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation Sources/WhoopExercise.swift Sources/SoBreak.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
+- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit -framework CoreBluetooth -framework CoreWLAN -framework CoreLocation -framework CoreAudio Sources/WhoopExercise.swift Sources/SoBreak.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
 
 ## Note
 
