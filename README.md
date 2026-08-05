@@ -29,9 +29,16 @@ Or build from source:
 ```bash
 git clone https://github.com/peterhartree/sobreak.git
 cd sobreak
+./setup-signing-identity.sh  # once per development Mac
 ./build.sh
 open build/SoBreak.app
 ```
+
+The setup command creates a dedicated local code-signing identity in the login
+keychain. This keeps macOS privacy permissions attached to So Break across
+rebuilds. Without it, development builds use an ad-hoc signature and macOS may
+ask for Bluetooth or Location permission again after code changes. Public
+releases require the stable identity and will refuse to build without it.
 
 ## Update
 
@@ -74,13 +81,13 @@ So Break stores the configured network allow-list, the bound Bluetooth identifie
 
 ## Note
 
-The app is not codesigned or notarised. On first launch, right-click the app and choose "Open", or run:
+The app is not Developer ID-signed or notarised. On first launch, right-click the app and choose "Open", or run:
 
 ```bash
 xattr -cr /Applications/SoBreak.app
 ```
 
-Development rebuilds may also cause macOS to ask for Bluetooth or Location permission again.
+Ad-hoc development rebuilds may also cause macOS to ask for Bluetooth or Location permission again. Run `./setup-signing-identity.sh` to preserve permissions across builds on a development Mac.
 
 ## Licence
 

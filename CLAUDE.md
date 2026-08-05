@@ -25,7 +25,8 @@ The script:
 4. Creates a tagged GitHub release with the zip attached
 5. Clones the homebrew tap, updates the cask version + SHA256, pushes
 
-**Prerequisites:** `gh` CLI authenticated, push access to both repos.
+**Prerequisites:** `gh` CLI authenticated, push access to both repos, and
+`./setup-signing-identity.sh` run once on the release Mac.
 
 ## Development
 

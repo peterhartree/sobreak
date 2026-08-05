@@ -7,6 +7,7 @@ BUILD_DIR="$SCRIPT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS="$CONTENTS/MacOS"
+DEFAULT_SIGNING_IDENTITY="SoBreak Local Code Signing"
 
 # Parse flags
 DEBUG_FLAG=""
@@ -51,6 +52,23 @@ cp "$SCRIPT_DIR/Info.plist" "$CONTENTS/Info.plist"
 RESOURCES="$CONTENTS/Resources"
 mkdir -p "$RESOURCES"
 cp -R "$SCRIPT_DIR/Resources/images" "$RESOURCES/"
+
+# Sign only after the bundle is complete. A certificate-backed signature gives
+# macOS a stable designated requirement, so privacy grants survive updates.
+SIGNING_IDENTITY="${SOBREAK_SIGNING_IDENTITY:-$DEFAULT_SIGNING_IDENTITY}"
+if ! security find-identity -v -p codesigning | grep -Fq "\"$SIGNING_IDENTITY\""; then
+    if [ "${SOBREAK_REQUIRE_STABLE_SIGNING:-0}" = "1" ]; then
+        echo "Error: code-signing identity '$SIGNING_IDENTITY' is unavailable." >&2
+        echo "Run ./setup-signing-identity.sh before building a release." >&2
+        exit 1
+    fi
+    echo "Warning: '$SIGNING_IDENTITY' is unavailable; using a version-specific ad-hoc signature." >&2
+    echo "         Bluetooth permission may need to be granted again after code changes." >&2
+    SIGNING_IDENTITY="-"
+fi
+
+codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo "Built: $APP_BUNDLE"
 echo ""

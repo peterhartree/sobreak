@@ -51,7 +51,7 @@ fi
 
 echo ""
 echo "1. Building release..."
-"$SCRIPT_DIR/build.sh"
+SOBREAK_REQUIRE_STABLE_SIGNING=1 "$SCRIPT_DIR/build.sh"
 
 # ---- Create zip ----
 

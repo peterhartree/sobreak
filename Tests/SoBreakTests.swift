@@ -476,6 +476,20 @@ test("U2 privacy keys and macOS 13 framework target are packaged") {
     assertTrue(buildSource.contains("-target \"$(uname -m)-apple-macosx13.0\""), "The compiler target should explicitly remain macOS 13")
 }
 
+test("completed app bundle receives a stable code signature") {
+    let buildSource = projectFileContents("build.sh")
+    let resourcesCopy = buildSource.range(of: "cp -R \"$SCRIPT_DIR/Resources/images\"")
+    let bundleSigning = buildSource.range(of: "codesign --force --sign \"$SIGNING_IDENTITY\"")
+
+    assertTrue(buildSource.contains("SoBreak Local Code Signing"), "Builds should prefer the dedicated stable signing identity")
+    assertTrue(buildSource.contains("codesign --verify --deep --strict"), "The completed bundle signature should be verified")
+    if let resourcesCopy, let bundleSigning {
+        assertTrue(resourcesCopy.upperBound <= bundleSigning.lowerBound, "Signing must happen after resources are copied")
+    } else {
+        assertTrue(false, "Build should sign the assembled app bundle")
+    }
+}
+
 test("U2 platform services stay owned by the composition root") {
     let source = sourceFileContents()
     let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
