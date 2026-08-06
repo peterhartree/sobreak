@@ -13,7 +13,7 @@ struct ExerciseConfiguration: Equatable {
     static let defaultDailyQuota = 3
     static let defaultTargetBPM = 100
     static let defaultQualifyingSeconds = 60
-    static let defaultLightTargetBPM = 70
+    static let defaultLightTargetBPM = 75
     static let defaultLightQualifyingSeconds = 180
 
     static let dailyQuotaRange = 1...24

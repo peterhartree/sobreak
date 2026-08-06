@@ -520,7 +520,7 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     let source = sourceFileContents()
     let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
     assertTrue(source.contains("case exercising"), "Active exercise should be an explicit app phase")
-    assertTrue(source.contains("case .alertPending, .alertShown, .exercising: return .alert"), "Exercise must persist as a coarse due alert")
+    assertTrue(source.contains("case .alertPending, .alertShown, .exercising, .exerciseCountdown: return .alert"), "Exercise and its countdown must persist as a coarse due alert")
     assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
     assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
     assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
@@ -553,7 +553,7 @@ test("Break reminders offer exercise anywhere; forcing is gated on the home netw
     assertTrue(source.contains("overlayController.showTakeBreak = false"), "Forcing should be able to remove the ordinary break action")
     assertTrue(source.contains("whoopHeartRateClient.hasBinding,"), "Forcing should require a working WHOOP binding")
     assertTrue(source.contains("private func startExerciseFromReminder()"), "Selecting the visible action should own the deferred WHOOP connection")
-    assertTrue(source.contains("reminderExerciseOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
+    assertTrue(source.contains("let origin: ExerciseCountdownOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
     assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")
 }
 
@@ -578,6 +578,15 @@ test("Exercise breaks can be started manually from the menu") {
     assertTrue(source.contains("#selector(startExerciseBreakFromMenu)"), "The manual exercise item should invoke the exercise flow")
     assertTrue(source.contains("@objc private func startExerciseBreakFromMenu()"), "The controller should own the manual exercise entry point")
     assertTrue(source.contains("manualExerciseRequestPending"), "Manual preflight should be tracked independently from a due alert")
+}
+
+test("Exercise breaks use a two-minute start countdown with an immediate action") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("case exerciseCountdown"), "Exercise cooldown should be distinct from the normal break grace period")
+    assertTrue(source.contains("exerciseCountdownDuration: TimeInterval = 2 * 60"), "Exercise cooldown should last two minutes")
+    assertTrue(source.contains("title: \"Start exercise now\""), "The compact countdown should allow exercise to start immediately")
+    assertTrue(source.contains("if phase == .exerciseCountdown"), "The timer tick should handle exercise countdown expiry")
+    assertTrue(source.contains("startExerciseAfterCountdown()"), "Expiry and the immediate action should share one exercise start path")
 }
 
 test("Exercise panel is large and legible at a distance") {

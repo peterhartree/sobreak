@@ -475,7 +475,7 @@ struct SettingsBehaviorTestRunner {
 
     static func testExerciseLightTierConfiguration() throws {
         let defaults = ExerciseConfiguration()
-        try expectEqual(defaults.lightTargetBPM, 70, "Light target defaults to 70 BPM")
+        try expectEqual(defaults.lightTargetBPM, 75, "Light target defaults to 75 BPM")
         try expectEqual(defaults.lightQualifyingDuration, 180, "Light qualifying time defaults to 3 minutes")
 
         let inverted = ExerciseConfiguration(
