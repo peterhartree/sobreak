@@ -10,6 +10,10 @@ Menu bar break reminder app for macOS.
 
 To rebuild and reinstall on mbp: `./install.sh`
 
+## Always install finished app changes
+
+After every finished change that affects the app's source, resources, settings, behaviour or UI, run `./install.sh` automatically before reporting completion. A successful build alone is not sufficient. Verify that the installed executable matches the built executable and that the LaunchAgent is running. Documentation-only changes do not require an install.
+
 ## Deploy
 
 Deploy builds, tags, pushes to GitHub, creates a release with a zip, and updates the homebrew tap (`peterhartree/homebrew-sobreak`).
