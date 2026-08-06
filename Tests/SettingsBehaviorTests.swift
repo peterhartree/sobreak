@@ -76,6 +76,7 @@ struct SettingsBehaviorTestRunner {
             ("exercise eligibility uses quota; forcing uses the exact home SSID", testExerciseEligibility),
             ("exercise ledger persists and follows the local day", testExerciseLedger),
             ("exercise ledger clamps corruption without following quota", testExerciseLedgerCorruptionAndQuota),
+            ("completed exercise history is structured and idempotent", testExerciseHistory),
             ("exercise progress is cumulative, bounded and exactly once", testExerciseProgress),
             ("exercise light tier credits nested zones and completes either way", testExerciseLightTierProgress),
             ("exercise configuration sanitises the light tier", testExerciseLightTierConfiguration),
@@ -364,6 +365,17 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(completionLedger.recordCompletedBout(at: completionDate), 1, "A cross-midnight bout is credited to its completion day")
         let completionDayRelaunch = ExerciseDailyLedger(defaults: completionDefaults, calendar: utc, now: { completionDate })
         try expectEqual(completionDayRelaunch.completedCount, 1, "Completion-day credit survives relaunch")
+
+        let replayDefaults = isolatedDefaults()
+        let currentDayLedger = ExerciseDailyLedger(defaults: replayDefaults, calendar: utc, now: { completionDate })
+        try expectEqual(currentDayLedger.recordCompletedBout(), 1, "The current day begins with its own credit")
+        let oldDay = ExerciseDailyLedger.localDayIdentifier(for: instant, calendar: utc)
+        try expectEqual(
+            currentDayLedger.ensureCompletedBoutIfCurrent(id: UUID(), completionDay: oldDay),
+            nil,
+            "A prior-day recovery entry is not reapplied to the daily ledger"
+        )
+        try expectEqual(currentDayLedger.completedCount, 1, "Prior-day replay cannot erase the current day's quota count")
     }
 
     static func testExerciseLedgerCorruptionAndQuota() throws {
@@ -397,6 +409,66 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(huge.completedCount, ExerciseDailyLedger.maximumCompletedCount, "Huge persisted counts clamp safely")
     }
 
+    static func testExerciseHistory() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sobreak-history-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("exercise-history.json")
+        let store = ExerciseHistoryStore(fileURL: fileURL)
+        let firstStart = Date(timeIntervalSince1970: 1_785_681_600)
+        let first = CompletedExerciseRecord(
+            id: UUID(),
+            startedAt: firstStart,
+            completedAt: firstStart.addingTimeInterval(185),
+            durationSeconds: 185,
+            averageBPM: 91.25,
+            heartRateSampleCount: 120,
+            heartRateCoveredDurationSeconds: 180,
+            completionTier: .steady,
+            fastTargetBPM: 100,
+            fastRequiredDurationSeconds: 60,
+            fastQualifyingDurationSeconds: 12,
+            steadyTargetBPM: 75,
+            steadyRequiredDurationSeconds: 180,
+            steadyQualifyingDurationSeconds: 180
+        )
+        let second = CompletedExerciseRecord(
+            id: UUID(),
+            startedAt: firstStart.addingTimeInterval(3_600),
+            completedAt: firstStart.addingTimeInterval(3_665),
+            durationSeconds: 65,
+            averageBPM: 112.5,
+            heartRateSampleCount: 62,
+            heartRateCoveredDurationSeconds: 60,
+            completionTier: .fast,
+            fastTargetBPM: 100,
+            fastRequiredDurationSeconds: 60,
+            fastQualifyingDurationSeconds: 60,
+            steadyTargetBPM: 75,
+            steadyRequiredDurationSeconds: 180,
+            steadyQualifyingDurationSeconds: 60
+        )
+
+        try expectEqual(store.ensureRecorded(second), true, "A completed bout is written")
+        try expectEqual(store.ensureRecorded(first), true, "An earlier completed bout is also written")
+        try expectEqual(store.ensureRecorded(first), true, "Replaying a completion is accepted idempotently")
+
+        let relaunched = ExerciseHistoryStore(fileURL: fileURL)
+        try expectEqual(relaunched.records, [first, second], "History survives relaunch, deduplicates and remains chronological")
+        try expectEqual(relaunched.contains(id: first.id), true, "History can confirm a journalled bout is durable")
+
+        let rawJSON = try String(contentsOf: fileURL, encoding: .utf8)
+        try expect(rawJSON.contains("\"version\" : 1"), "History declares its schema version")
+        try expect(rawJSON.contains("2026-"), "History stores import-friendly ISO-8601 timestamps")
+
+        let corruptURL = directory.appendingPathComponent("corrupt-history.json")
+        let corruptData = Data("not JSON".utf8)
+        try corruptData.write(to: corruptURL)
+        let corruptStore = ExerciseHistoryStore(fileURL: corruptURL)
+        try expectEqual(corruptStore.ensureRecorded(first), false, "Corrupt history is not silently replaced")
+        try expectEqual(try Data(contentsOf: corruptURL), corruptData, "A failed write preserves corrupt evidence for recovery")
+    }
+
     static func testExerciseProgress() throws {
         var progress = ExerciseProgressAccumulator(targetBPM: 100, requiredDuration: 5)
         try expectEqual(progress.record(bpm: 100, at: 0).qualifyingDuration, 0, "First qualifying sample establishes the anchor")
@@ -414,6 +486,18 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(repeated.didComplete, false, "Completion cannot be emitted twice")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12), true, "Two-second sample is fresh")
         try expectEqual(ExerciseProgressAccumulator.isSampleFresh(sampledAt: 10, now: 12.001), false, "Older sample is stale")
+
+        var heartRate = ExerciseProgressAccumulator(targetBPM: 220, requiredDuration: 60)
+        _ = heartRate.record(bpm: 80, at: 0)
+        _ = heartRate.record(bpm: 100, at: 1)
+        var heartRateUpdate = heartRate.record(bpm: 120, at: 2)
+        try expectClose(heartRateUpdate.averageBPM ?? 0, 100, "Average BPM is weighted over fresh sample intervals")
+        try expectClose(heartRateUpdate.heartRateCoveredDuration, 2, "Average records its covered duration")
+        try expectEqual(heartRateUpdate.heartRateSampleCount, 3, "Average records its contributing samples")
+        heartRateUpdate = heartRate.record(bpm: 200, at: 10)
+        try expectClose(heartRateUpdate.averageBPM ?? 0, 100, "A stale sample gap does not distort average BPM")
+        let ignored = heartRate.record(bpm: 50, at: 9)
+        try expectEqual(ignored.heartRateSampleCount, 4, "A non-monotonic sample is ignored")
     }
 
     static func testExerciseLightTierProgress() throws {
@@ -509,10 +593,12 @@ struct SettingsBehaviorTestRunner {
         _ = machine.record(bpm: 105, at: 3, generation: generation)
         _ = machine.record(bpm: 105, at: 4, generation: generation)
         let completion = machine.record(bpm: 105, at: 5, generation: generation)
-        guard case .completed(let boutID) = completion else {
+        guard case .completed(let boutID, let finalProgress) = completion else {
             throw TestFailure(description: "Cumulative qualifying time should complete the bout")
         }
         try expectEqual(machine.state, .completed(boutID: boutID), "The machine enters one terminal success state")
+        try expectClose(finalProgress.averageBPM ?? 0, 102.5, "Completion carries the session average BPM")
+        try expectEqual(finalProgress.heartRateSampleCount, 6, "Completion carries the sample count")
         try expectEqual(machine.record(bpm: 180, at: 6, generation: generation), .none, "A late sample cannot complete twice")
         try expectEqual(machine.alertID, alertID, "The same due alert identity survives the exercise lifecycle")
         try expectEqual(machine.originalSnoozeCount, 2, "The original snooze count survives the exercise lifecycle")
@@ -561,11 +647,35 @@ struct SettingsBehaviorTestRunner {
         let completedAt = calendar.date(from: DateComponents(year: 2026, month: 8, day: 3, hour: 0, minute: 1))!
         let journal = ExerciseCompletionJournalStore(defaults: defaults)
         let ledger = ExerciseDailyLedger(defaults: defaults, calendar: calendar, now: { completedAt })
+        let historyDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sobreak-journal-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: historyDirectory) }
+        let history = ExerciseHistoryStore(
+            fileURL: historyDirectory.appendingPathComponent("exercise-history.json")
+        )
+        let boutID = UUID()
+        let exerciseRecord = CompletedExerciseRecord(
+            id: boutID,
+            startedAt: completedAt.addingTimeInterval(-65),
+            completedAt: completedAt,
+            durationSeconds: 65,
+            averageBPM: 108,
+            heartRateSampleCount: 61,
+            heartRateCoveredDurationSeconds: 60,
+            completionTier: .fast,
+            fastTargetBPM: 100,
+            fastRequiredDurationSeconds: 60,
+            fastQualifyingDurationSeconds: 60,
+            steadyTargetBPM: 75,
+            steadyRequiredDurationSeconds: 180,
+            steadyQualifyingDurationSeconds: 60
+        )
         let entry = ExerciseCompletionJournalEntry(
-            boutID: UUID(),
+            boutID: boutID,
             completionDate: completedAt,
             completionDay: ExerciseDailyLedger.localDayIdentifier(for: completedAt, calendar: calendar),
-            freshWorkTimestamp: completedAt
+            freshWorkTimestamp: completedAt,
+            exerciseRecord: exerciseRecord
         )
 
         journal.save(entry)
@@ -575,11 +685,20 @@ struct SettingsBehaviorTestRunner {
             throw TestFailure(description: "Encoded journal should be a JSON object")
         }
         legacyObject.removeValue(forKey: "acknowledgedAt")
+        legacyObject.removeValue(forKey: "exerciseRecord")
         let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
         let legacyEntry = try JSONDecoder().decode(ExerciseCompletionJournalEntry.self, from: legacyData)
         try expectEqual(legacyEntry.acknowledgedAt, nil, "Pre-acknowledgement journals from older builds remain readable")
+        try expectEqual(legacyEntry.exerciseRecord, nil, "Pre-history completion journals remain readable")
+        let legacyDefaults = isolatedDefaults()
+        legacyDefaults.set(encodedEntry, forKey: "exercise.completionJournal")
+        let migratedLegacyJournal = ExerciseCompletionJournalStore(defaults: legacyDefaults)
+        try expectEqual(migratedLegacyJournal.entries, [entry], "The outbox reads the original single-entry journal format")
         try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Recovery applies the bout once")
         try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Reapplying the same journal is idempotent")
+        try expectEqual(history.ensureRecorded(exerciseRecord), true, "Recovery applies the history record once")
+        try expectEqual(history.ensureRecorded(exerciseRecord), true, "Reapplying history is idempotent")
+        try expectEqual(history.records, [exerciseRecord], "Recovery stores exactly one completed exercise")
         try expectEqual(ledger.completedCount, 1, "Exactly one daily credit survives recovery")
 
         let relaunchedJournal = ExerciseCompletionJournalStore(defaults: defaults)
@@ -589,10 +708,53 @@ struct SettingsBehaviorTestRunner {
         journal.save(acknowledged)
         try expectEqual(journal.load()?.acknowledgedAt, acknowledgedAt, "Success acknowledgement is durable before work restarts")
         try expectEqual(journal.load()?.freshWorkTimestamp, acknowledgedAt, "Acknowledgement records the deferred work-start timestamp")
-        _ = ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
+        try expectEqual(journal.load()?.exerciseRecord, exerciseRecord, "Acknowledgement preserves history recovery data")
+        let secondID = UUID()
+        let secondRecord = CompletedExerciseRecord(
+            id: secondID,
+            startedAt: completedAt.addingTimeInterval(3_600),
+            completedAt: completedAt.addingTimeInterval(3_665),
+            durationSeconds: 65,
+            averageBPM: 110,
+            heartRateSampleCount: 61,
+            heartRateCoveredDurationSeconds: 60,
+            completionTier: .fast,
+            fastTargetBPM: 100,
+            fastRequiredDurationSeconds: 60,
+            fastQualifyingDurationSeconds: 60,
+            steadyTargetBPM: 75,
+            steadyRequiredDurationSeconds: 180,
+            steadyQualifyingDurationSeconds: 60
+        )
+        let secondEntry = ExerciseCompletionJournalEntry(
+            boutID: secondID,
+            completionDate: secondRecord.completedAt,
+            completionDay: entry.completionDay,
+            freshWorkTimestamp: secondRecord.completedAt,
+            exerciseRecord: secondRecord
+        )
+        journal.save(secondEntry)
+        try expectEqual(journal.entries, [acknowledged, secondEntry], "A second completion cannot overwrite an older pending history write")
+        try expectEqual(ledger.ensureCompletedBout(id: secondID, completionDay: entry.completionDay), 2, "A second bout increments the daily count")
+        try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 2, "Replaying an older outbox entry cannot duplicate its count")
+        try expectEqual(ledger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay), true, "The ledger remembers every applied ID for the day")
+        try expectEqual(ledger.hasAppliedBout(id: secondID, completionDay: entry.completionDay), true, "The ledger remembers the newest applied ID")
         relaunchedJournal.clear(matching: entry.boutID)
-        try expectEqual(relaunchedJournal.load(), nil, "The matching journal clears after both stores agree")
-        try expectEqual(ledger.completedCount, 1, "Clearing recovery cannot duplicate credit")
+        try expectEqual(relaunchedJournal.entries, [secondEntry], "Clearing one durable entry preserves the rest of the outbox")
+        relaunchedJournal.clear(matching: secondID)
+        try expectEqual(relaunchedJournal.load(), nil, "Each matching journal clears after its stores agree")
+        try expectEqual(ledger.completedCount, 2, "Clearing recovery cannot duplicate credit")
+
+        let corruptJournalDefaults = isolatedDefaults()
+        let corruptJournalData = Data("not a completion journal".utf8)
+        corruptJournalDefaults.set(corruptJournalData, forKey: "exercise.completionJournal")
+        let corruptJournal = ExerciseCompletionJournalStore(defaults: corruptJournalDefaults)
+        corruptJournal.save(entry)
+        let corruptBackups = corruptJournalDefaults.array(
+            forKey: "exercise.completionJournal.corruptBackups"
+        ) as? [Data]
+        try expectEqual(corruptBackups, [corruptJournalData], "A corrupt journal is archived before a new outbox starts")
+        try expectEqual(corruptJournal.entries, [entry], "A new completion remains recoverable after corrupt journal archival")
     }
 
     static func testCompletedExerciseWorkCycle() throws {
@@ -620,6 +782,15 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(restored.snoozeCount, 0, "Old snooze escalation is cleared")
         try expectEqual(restored.alertPendingSince, nil, "Old overdue state is cleared")
         try expectEqual(restored.pomodoroStart, nil, "Old focus timer is cleared")
+        try expectEqual(restored.isAtOrBeyondCompletedExercise(at: completedAt), true, "The exact durable reset satisfies its acknowledgement")
+
+        var partial = restored
+        partial.snoozeCount = 1
+        try expectEqual(partial.isAtOrBeyondCompletedExercise(at: completedAt), false, "A partially-written reset still needs repair")
+
+        var newer = partial
+        newer.workStartTime = completedAt.addingTimeInterval(600)
+        try expectEqual(newer.isAtOrBeyondCompletedExercise(at: completedAt), true, "An older outbox entry cannot roll back a newer work session")
     }
 
     static func testHeartRateParser() throws {

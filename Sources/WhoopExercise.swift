@@ -137,6 +137,7 @@ final class ExerciseDailyLedger {
         var localDay: String
         var completedCount: Int
         var lastAppliedBoutID: UUID?
+        var appliedBoutIDs: [UUID]?
     }
 
     private let defaults: UserDefaults
@@ -172,15 +173,31 @@ final class ExerciseDailyLedger {
     @discardableResult
     func ensureCompletedBout(id: UUID, completionDay: String) -> Int {
         var record = loadRecord(for: completionDay)
-        guard record.lastAppliedBoutID != id else { return record.completedCount }
+        var appliedBoutIDs = record.appliedBoutIDs
+            ?? record.lastAppliedBoutID.map { [$0] }
+            ?? []
+        guard !appliedBoutIDs.contains(id) else { return record.completedCount }
         record.completedCount = min(record.completedCount + 1, Self.maximumCompletedCount)
         record.lastAppliedBoutID = id
+        appliedBoutIDs.append(id)
+        record.appliedBoutIDs = appliedBoutIDs
         save(record)
         return record.completedCount
     }
 
+    /// Recovery outbox entries from earlier days belong in long-term history,
+    /// but must not replace the single current-day quota record.
+    @discardableResult
+    func ensureCompletedBoutIfCurrent(id: UUID, completionDay: String) -> Int? {
+        let currentDay = Self.localDayIdentifier(for: now(), calendar: calendar)
+        guard completionDay == currentDay else { return nil }
+        return ensureCompletedBout(id: id, completionDay: completionDay)
+    }
+
     func hasAppliedBout(id: UUID, completionDay: String) -> Bool {
-        loadRecord(for: completionDay).lastAppliedBoutID == id
+        let record = loadRecord(for: completionDay)
+        return record.appliedBoutIDs?.contains(id)
+            ?? (record.lastAppliedBoutID == id)
     }
 
     private func count(on date: Date) -> Int {
@@ -192,7 +209,12 @@ final class ExerciseDailyLedger {
         if let data = defaults.data(forKey: Self.recordKey),
            var record = try? JSONDecoder().decode(Record.self, from: data) {
             guard record.localDay == localDay else {
-                let fresh = Record(localDay: localDay, completedCount: 0, lastAppliedBoutID: nil)
+                let fresh = Record(
+                    localDay: localDay,
+                    completedCount: 0,
+                    lastAppliedBoutID: nil,
+                    appliedBoutIDs: []
+                )
                 save(fresh)
                 return fresh
             }
@@ -212,7 +234,8 @@ final class ExerciseDailyLedger {
             completedCount: legacyDay == localDay
                 ? min(max(legacyCount, 0), Self.maximumCompletedCount)
                 : 0,
-            lastAppliedBoutID: nil
+            lastAppliedBoutID: nil,
+            appliedBoutIDs: []
         )
         save(migrated)
         return migrated
@@ -231,25 +254,150 @@ final class ExerciseDailyLedger {
     }
 }
 
+enum ExerciseCompletionTier: String, Codable, Equatable {
+    case fast
+    case steady
+}
+
+/// One durable, import-friendly summary per completed exercise. Raw heart-rate
+/// samples remain in memory and are discarded when the session ends.
+struct CompletedExerciseRecord: Codable, Equatable, Identifiable {
+    let id: UUID
+    let startedAt: Date
+    let completedAt: Date
+    let durationSeconds: TimeInterval
+    let averageBPM: Double?
+    let heartRateSampleCount: Int
+    let heartRateCoveredDurationSeconds: TimeInterval
+    let completionTier: ExerciseCompletionTier
+    let fastTargetBPM: Int
+    let fastRequiredDurationSeconds: TimeInterval
+    let fastQualifyingDurationSeconds: TimeInterval
+    let steadyTargetBPM: Int
+    let steadyRequiredDurationSeconds: TimeInterval
+    let steadyQualifyingDurationSeconds: TimeInterval
+}
+
+/// Versioned JSON history intended to remain easy for a future workout tracker
+/// to import. Writes are atomic and deduplicated by the stable bout identifier.
+final class ExerciseHistoryStore {
+    static let schemaVersion = 1
+
+    private struct Archive: Codable, Equatable {
+        var version: Int
+        var records: [CompletedExerciseRecord]
+    }
+
+    private enum StoreError: LocalizedError {
+        case unsupportedVersion(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedVersion(let version):
+                return "unsupported exercise history version \(version)"
+            }
+        }
+    }
+
+    let fileURL: URL
+    private let fileManager: FileManager
+
+    init(fileURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        if let fileURL {
+            self.fileURL = fileURL
+            return
+        }
+
+        let applicationSupport = fileManager.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first!
+        #if DEBUG
+        let filename = "exercise-history-debug.json"
+        #else
+        let filename = "exercise-history.json"
+        #endif
+        self.fileURL = applicationSupport
+            .appendingPathComponent("SoBreak", isDirectory: true)
+            .appendingPathComponent(filename, isDirectory: false)
+    }
+
+    var records: [CompletedExerciseRecord] {
+        (try? loadArchive().records) ?? []
+    }
+
+    func contains(id: UUID) -> Bool {
+        records.contains(where: { $0.id == id })
+    }
+
+    /// Returns true once the record is durably present, including when a
+    /// completion journal replays an already-written record after a crash.
+    @discardableResult
+    func ensureRecorded(_ record: CompletedExerciseRecord) -> Bool {
+        do {
+            var archive = try loadArchive()
+            guard !archive.records.contains(where: { $0.id == record.id }) else {
+                return true
+            }
+            archive.records.append(record)
+            archive.records.sort { $0.completedAt < $1.completedAt }
+            try save(archive)
+            return true
+        } catch {
+            NSLog("[SoBreak] Could not persist exercise history: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func loadArchive() throws -> Archive {
+        guard fileManager.fileExists(atPath: fileURL.path) else {
+            return Archive(version: Self.schemaVersion, records: [])
+        }
+        let data = try Data(contentsOf: fileURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let archive = try decoder.decode(Archive.self, from: data)
+        guard archive.version == Self.schemaVersion else {
+            throw StoreError.unsupportedVersion(archive.version)
+        }
+        return archive
+    }
+
+    private func save(_ archive: Archive) throws {
+        try fileManager.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(archive).write(to: fileURL, options: .atomic)
+    }
+}
+
 struct ExerciseCompletionJournalEntry: Codable, Equatable {
     let boutID: UUID
     let completionDate: Date
     let completionDay: String
     let freshWorkTimestamp: Date
     let acknowledgedAt: Date?
+    let exerciseRecord: CompletedExerciseRecord?
 
     init(
         boutID: UUID,
         completionDate: Date,
         completionDay: String,
         freshWorkTimestamp: Date,
-        acknowledgedAt: Date? = nil
+        acknowledgedAt: Date? = nil,
+        exerciseRecord: CompletedExerciseRecord? = nil
     ) {
         self.boutID = boutID
         self.completionDate = completionDate
         self.completionDay = completionDay
         self.freshWorkTimestamp = freshWorkTimestamp
         self.acknowledgedAt = acknowledgedAt
+        self.exerciseRecord = exerciseRecord
     }
 
     func acknowledging(at date: Date) -> ExerciseCompletionJournalEntry {
@@ -258,19 +406,26 @@ struct ExerciseCompletionJournalEntry: Codable, Equatable {
             completionDate: completionDate,
             completionDay: completionDay,
             freshWorkTimestamp: date,
-            acknowledgedAt: date
+            acknowledgedAt: date,
+            exerciseRecord: exerciseRecord
         )
     }
 }
 
-/// A transient write-ahead journal spanning the exercise ledger and the
-/// existing work-cycle store. It contains no heart-rate samples.
+/// A recovery outbox spanning exercise history, the daily ledger and the
+/// existing work-cycle store. It contains summaries but no raw HR samples.
 final class ExerciseCompletionJournalStore {
     #if DEBUG
     private static let key = "debug.exercise.completionJournal"
     #else
     private static let key = "exercise.completionJournal"
     #endif
+    private static let corruptBackupsKey = key + ".corruptBackups"
+
+    private enum LoadResult {
+        case decoded([ExerciseCompletionJournalEntry])
+        case corrupt(Data)
+    }
 
     private let defaults: UserDefaults
 
@@ -278,29 +433,72 @@ final class ExerciseCompletionJournalStore {
         self.defaults = defaults
     }
 
-    func load() -> ExerciseCompletionJournalEntry? {
-        guard let data = defaults.data(forKey: Self.key) else { return nil }
-        guard let entry = try? JSONDecoder().decode(ExerciseCompletionJournalEntry.self, from: data) else {
-            defaults.removeObject(forKey: Self.key)
-            return nil
+    var entries: [ExerciseCompletionJournalEntry] {
+        switch loadResult() {
+        case .decoded(let entries): return entries
+        case .corrupt: return []
         }
-        return entry
+    }
+
+    private func loadResult() -> LoadResult {
+        guard let data = defaults.data(forKey: Self.key) else { return .decoded([]) }
+        if let entries = try? JSONDecoder().decode([ExerciseCompletionJournalEntry].self, from: data) {
+            return .decoded(entries)
+        }
+        // One-time compatibility with the original single-entry journal.
+        if let legacyEntry = try? JSONDecoder().decode(ExerciseCompletionJournalEntry.self, from: data) {
+            return .decoded([legacyEntry])
+        }
+        NSLog("[SoBreak] Could not decode exercise completion journal; preserving it for inspection")
+        return .corrupt(data)
+    }
+
+    func load() -> ExerciseCompletionJournalEntry? {
+        entries.last
     }
 
     func save(_ entry: ExerciseCompletionJournalEntry) {
-        guard let data = try? JSONEncoder().encode(entry) else { return }
+        var updated: [ExerciseCompletionJournalEntry]
+        switch loadResult() {
+        case .decoded(let entries):
+            updated = entries
+        case .corrupt(let data):
+            var backups = defaults.array(forKey: Self.corruptBackupsKey) as? [Data] ?? []
+            if !backups.contains(data) {
+                backups.append(data)
+                defaults.set(backups, forKey: Self.corruptBackupsKey)
+            }
+            updated = []
+            NSLog("[SoBreak] Archived corrupt exercise completion journal before starting a fresh outbox")
+        }
+        if let index = updated.firstIndex(where: { $0.boutID == entry.boutID }) {
+            updated[index] = entry
+        } else {
+            updated.append(entry)
+        }
+        updated.sort { $0.completionDate < $1.completionDate }
+        guard let data = try? JSONEncoder().encode(updated) else { return }
         defaults.set(data, forKey: Self.key)
     }
 
     func clear(matching boutID: UUID) {
-        guard load()?.boutID == boutID else { return }
-        defaults.removeObject(forKey: Self.key)
+        guard case .decoded(let entries) = loadResult() else { return }
+        let remaining = entries.filter { $0.boutID != boutID }
+        guard remaining.count != entries.count else { return }
+        if remaining.isEmpty {
+            defaults.removeObject(forKey: Self.key)
+        } else if let data = try? JSONEncoder().encode(remaining) {
+            defaults.set(data, forKey: Self.key)
+        }
     }
 }
 
 struct ExerciseProgressUpdate: Equatable {
     let qualifyingDuration: TimeInterval
     let lightQualifyingDuration: TimeInterval
+    let averageBPM: Double?
+    let heartRateSampleCount: Int
+    let heartRateCoveredDuration: TimeInterval
     let isComplete: Bool
     let didComplete: Bool
 }
@@ -324,8 +522,12 @@ struct ExerciseProgressAccumulator {
     private(set) var lightQualifyingDuration: TimeInterval = 0
     private(set) var isComplete = false
     private var lastSampleAt: TimeInterval?
+    private var lastSampleBPM: Int?
     private var lastQualifyingSampleAt: TimeInterval?
     private var lastLightQualifyingSampleAt: TimeInterval?
+    private var weightedBPMSeconds: Double = 0
+    private var heartRateCoveredDuration: TimeInterval = 0
+    private var heartRateSampleCount = 0
 
     /// Omitting the light tier reproduces single-tier behaviour: the light
     /// requirement is infinite, so only the main tier can complete.
@@ -350,7 +552,17 @@ struct ExerciseProgressAccumulator {
             return update(didComplete: false)
         }
 
+        if let previousAt = lastSampleAt,
+           let previousBPM = lastSampleBPM {
+            let gap = monotonicTime - previousAt
+            if gap <= Self.maximumSampleGap {
+                weightedBPMSeconds += (Double(previousBPM) + Double(bpm)) / 2 * gap
+                heartRateCoveredDuration += gap
+            }
+        }
+        heartRateSampleCount += 1
         lastSampleAt = monotonicTime
+        lastSampleBPM = bpm
 
         if bpm >= targetBPM {
             if let previous = lastQualifyingSampleAt {
@@ -393,6 +605,11 @@ struct ExerciseProgressAccumulator {
         ExerciseProgressUpdate(
             qualifyingDuration: qualifyingDuration,
             lightQualifyingDuration: lightQualifyingDuration,
+            averageBPM: heartRateCoveredDuration > 0
+                ? weightedBPMSeconds / heartRateCoveredDuration
+                : lastSampleBPM.map(Double.init),
+            heartRateSampleCount: heartRateSampleCount,
+            heartRateCoveredDuration: heartRateCoveredDuration,
             isComplete: isComplete,
             didComplete: didComplete
         )
@@ -412,7 +629,7 @@ enum ExerciseSessionState: Equatable {
 enum ExerciseSessionEffect: Equatable {
     case none
     case progress(ExerciseProgressUpdate)
-    case completed(UUID)
+    case completed(UUID, ExerciseProgressUpdate)
     case preflightUnavailable
     case showFailure
     case restoreDueAlert
@@ -499,7 +716,7 @@ struct ExerciseSessionStateMachine {
         if update.didComplete {
             let boutID = UUID()
             state = .completed(boutID: boutID)
-            return .completed(boutID)
+            return .completed(boutID, update)
         }
         state = .exercising(
             bpm: bpm,

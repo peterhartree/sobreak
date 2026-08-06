@@ -72,7 +72,7 @@ Break alerts show **Start exercise break** on any network. Selecting it starts a
 
 HR Broadcast uses additional radio activity and may reduce WHOOP battery life. So Break limits its connection to eligible alert checks and active exercise sessions, and disconnects afterwards.
 
-So Break stores the configured network allow-list, the bound Bluetooth identifier and the daily completed-bout count. It does not store heart-rate history, the observed current Wi-Fi name or nearby networks.
+So Break stores the configured network allow-list, the bound Bluetooth identifier and the daily completed-bout count. Each completed exercise also adds an import-friendly summary to `~/Library/Application Support/SoBreak/exercise-history.json`, including its start and completion time, duration, time-weighted average BPM, sample coverage, completion tier and credited duration for both tiers. Raw heart-rate samples are discarded when the session ends. So Break does not store the observed current Wi-Fi name or nearby networks.
 
 ## Development
 

@@ -613,6 +613,20 @@ test("Exercise lifecycle emits diagnostic logs without storing heart-rate sample
     assertTrue(!source.contains("Exercise BPM sample"), "Exercise diagnostics should not log individual heart-rate samples")
 }
 
+test("Completed exercises persist import-friendly summaries without raw samples") {
+    let source = sourceFileContents()
+    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
+    assertTrue(whoopSource.contains("struct CompletedExerciseRecord"), "Completed bouts should have a structured history record")
+    assertTrue(whoopSource.contains("final class ExerciseHistoryStore"), "Completed bouts should have durable history storage")
+    assertTrue(whoopSource.contains("weightedBPMSeconds"), "Average BPM should be time-weighted over fresh samples")
+    assertTrue(whoopSource.contains("exercise-history.json"), "Release history should use an import-friendly JSON file")
+    assertTrue(whoopSource.contains("let exerciseRecord: CompletedExerciseRecord?"), "The crash-recovery journal should carry the history record")
+    assertTrue(whoopSource.contains("var entries: [ExerciseCompletionJournalEntry]"), "Recovery should retain an outbox of pending history writes")
+    assertTrue(whoopSource.contains("appliedBoutIDs"), "Daily credit should deduplicate every replayed bout for the day")
+    assertTrue(source.contains("exerciseHistory.ensureRecorded(record)"), "Completion should persist history before presenting success")
+    assertTrue(source.contains("completionRecordIsDurable(entry)"), "Journal clearing should require durable history")
+}
+
 test("Exercise panel is large and legible at a distance") {
     let source = sourceFileContents()
     assertTrue(source.contains("NSSize(width: 560, height: 470)"), "The exercise panel should be materially larger")

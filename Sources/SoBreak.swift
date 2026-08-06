@@ -402,6 +402,16 @@ struct PersistedState {
         return abs(workStartTime.timeIntervalSince(freshWorkTimestamp)) < 0.001
     }
 
+    /// A pending acknowledgement must repair an older/partial state, but must
+    /// never roll a later work session back to the older completion time.
+    func isAtOrBeyondCompletedExercise(at freshWorkTimestamp: Date) -> Bool {
+        if let workStartTime,
+           workStartTime.timeIntervalSince(freshWorkTimestamp) > 0.001 {
+            return true
+        }
+        return representsCompletedExercise(at: freshWorkTimestamp)
+    }
+
     private static func date(_ defaults: UserDefaults, _ key: String) -> Date? {
         guard defaults.object(forKey: key) != nil else { return nil }
         let value = defaults.double(forKey: key)
@@ -2301,6 +2311,7 @@ class SoBreakController: NSObject {
     private let homeNetworkService = HomeNetworkService()
     private let whoopHeartRateClient = WhoopHeartRateClient()
     private let exerciseLedger = ExerciseDailyLedger()
+    private let exerciseHistory = ExerciseHistoryStore()
     private let exerciseCompletionJournal = ExerciseCompletionJournalStore()
     private lazy var exercisePanelController: ExercisePanelController = {
         let controller = ExercisePanelController()
@@ -2443,7 +2454,7 @@ class SoBreakController: NSObject {
 
         // A completed exercise waits for explicit acknowledgement. It remains
         // visible across relaunches, but stays hidden while the screen is locked.
-        if let entry = exerciseCompletionJournal.load(), entry.acknowledgedAt == nil {
+        if let entry = exerciseCompletionJournal.entries.last(where: { $0.acknowledgedAt == nil }) {
             NSLog("[SoBreak] Restoring unacknowledged exercise completion (bout: \(entry.boutID.uuidString))")
             let lockStart = Self.sessionScreenIsLocked
                 ? (saved.lockedAt ?? saved.lastAliveAt ?? now)
@@ -3553,8 +3564,8 @@ class SoBreakController: NSObject {
                 at: ProcessInfo.processInfo.systemUptime,
                 generation: generation
             )
-            if case .completed(let boutID) = effect {
-                completeExerciseBout(id: boutID)
+            if case .completed(let boutID, let finalProgress) = effect {
+                completeExerciseBout(id: boutID, finalProgress: finalProgress)
             } else if case .progress(let update) = effect {
                 logExerciseProgressIfNeeded(update)
                 updateExercisePanelForActive(
@@ -3886,27 +3897,57 @@ class SoBreakController: NSObject {
         }
     }
 
-    private func completeExerciseBout(id boutID: UUID) {
+    private func completeExerciseBout(
+        id boutID: UUID,
+        finalProgress: ExerciseProgressUpdate
+    ) {
         guard case .completed(let completedID) = exerciseSession.state,
-              completedID == boutID else { return }
+              completedID == boutID,
+              let configuration = activeExerciseConfiguration else { return }
 
         let completionDate = Date()
+        let startedAt = exerciseStartedAt ?? completionDate
         let completionDay = ExerciseDailyLedger.localDayIdentifier(
             for: completionDate,
             calendar: .autoupdatingCurrent
+        )
+        let completionTier: ExerciseCompletionTier = finalProgress.qualifyingDuration
+            >= configuration.qualifyingDuration ? .fast : .steady
+        let record = CompletedExerciseRecord(
+            id: boutID,
+            startedAt: startedAt,
+            completedAt: completionDate,
+            durationSeconds: max(0, completionDate.timeIntervalSince(startedAt)),
+            averageBPM: finalProgress.averageBPM,
+            heartRateSampleCount: finalProgress.heartRateSampleCount,
+            heartRateCoveredDurationSeconds: finalProgress.heartRateCoveredDuration,
+            completionTier: completionTier,
+            fastTargetBPM: configuration.targetBPM,
+            fastRequiredDurationSeconds: configuration.qualifyingDuration,
+            fastQualifyingDurationSeconds: finalProgress.qualifyingDuration,
+            steadyTargetBPM: configuration.lightTargetBPM,
+            steadyRequiredDurationSeconds: configuration.lightQualifyingDuration,
+            steadyQualifyingDurationSeconds: finalProgress.lightQualifyingDuration
         )
         let entry = ExerciseCompletionJournalEntry(
             boutID: boutID,
             completionDate: completionDate,
             completionDay: completionDay,
-            freshWorkTimestamp: completionDate
+            freshWorkTimestamp: completionDate,
+            exerciseRecord: record
         )
 
         let elapsed = exerciseStartedAt.map { Int(completionDate.timeIntervalSince($0)) } ?? 0
-        NSLog("[SoBreak] Exercise completed (bout: \(boutID.uuidString), elapsed: \(elapsed)s)")
+        let averageBPM = finalProgress.averageBPM.map { String(format: "%.1f", $0) } ?? "unavailable"
+        NSLog(
+            "[SoBreak] Exercise completed "
+                + "(bout: \(boutID.uuidString), elapsed: \(elapsed)s, average: \(averageBPM) BPM, "
+                + "tier: \(completionTier.rawValue))"
+        )
 
         exerciseCompletionJournal.save(entry)
         _ = exerciseLedger.ensureCompletedBout(id: boutID, completionDay: completionDay)
+        _ = exerciseHistory.ensureRecorded(record)
 
         exerciseSession.finishSuccess()
         manualExerciseSession = false
@@ -3979,16 +4020,19 @@ class SoBreakController: NSObject {
         guard phase == .exerciseComplete else { return }
         let acknowledgedAt = Date()
         NSLog("[SoBreak] Exercise completion acknowledged — starting new work session")
-        let entry = exerciseCompletionJournal.load()
+        let entry = exerciseCompletionJournal.entries.last(where: { $0.acknowledgedAt == nil })
         if let entry {
             exerciseCompletionJournal.save(entry.acknowledging(at: acknowledgedAt))
+            if let record = entry.exerciseRecord {
+                _ = exerciseHistory.ensureRecorded(record)
+            }
         }
 
         beginFreshWorkCycleAfterExercise(at: acknowledgedAt)
 
         if let entry,
            PersistedState.load().representsCompletedExercise(at: acknowledgedAt),
-           exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
+           completionRecordIsDurable(entry) {
             exerciseCompletionJournal.clear(matching: entry.boutID)
         }
         overlayController.showLockNow = false
@@ -4032,16 +4076,51 @@ class SoBreakController: NSObject {
     }
 
     private func reconcileExerciseCompletionIfNeeded() {
-        guard let entry = exerciseCompletionJournal.load() else { return }
-        _ = exerciseLedger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
-        guard let acknowledgedAt = entry.acknowledgedAt else { return }
+        let entries = exerciseCompletionJournal.entries
+        guard !entries.isEmpty else { return }
+
+        for entry in entries {
+            _ = exerciseLedger.ensureCompletedBoutIfCurrent(
+                id: entry.boutID,
+                completionDay: entry.completionDay
+            )
+            if let record = entry.exerciseRecord {
+                _ = exerciseHistory.ensureRecorded(record)
+            }
+        }
+
+        let acknowledgedEntries = entries.filter { $0.acknowledgedAt != nil }
+        guard let latestAcknowledgedAt = acknowledgedEntries.compactMap(\.acknowledgedAt).max() else {
+            return
+        }
         var workState = PersistedState.load()
-        workState.resetForCompletedExercise(at: acknowledgedAt)
-        workState.save()
-        if PersistedState.load().representsCompletedExercise(at: acknowledgedAt),
-           exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
+        if !workState.isAtOrBeyondCompletedExercise(at: latestAcknowledgedAt) {
+            workState.resetForCompletedExercise(at: latestAcknowledgedAt)
+            workState.save()
+        }
+
+        guard PersistedState.load().isAtOrBeyondCompletedExercise(at: latestAcknowledgedAt) else {
+            return
+        }
+        for entry in acknowledgedEntries where completionRecordIsDurable(entry) {
             exerciseCompletionJournal.clear(matching: entry.boutID)
         }
+    }
+
+    private func completionRecordIsDurable(_ entry: ExerciseCompletionJournalEntry) -> Bool {
+        let currentDay = ExerciseDailyLedger.localDayIdentifier(
+            for: Date(),
+            calendar: .autoupdatingCurrent
+        )
+        if entry.completionDay == currentDay,
+           !exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
+            return false
+        }
+        guard let record = entry.exerciseRecord else {
+            // Journals created by pre-history builds have no summary to apply.
+            return true
+        }
+        return exerciseHistory.contains(id: record.id)
     }
 
     private func suspendExerciseForSleepIfNeeded() {
