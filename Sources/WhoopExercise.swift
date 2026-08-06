@@ -236,6 +236,31 @@ struct ExerciseCompletionJournalEntry: Codable, Equatable {
     let completionDate: Date
     let completionDay: String
     let freshWorkTimestamp: Date
+    let acknowledgedAt: Date?
+
+    init(
+        boutID: UUID,
+        completionDate: Date,
+        completionDay: String,
+        freshWorkTimestamp: Date,
+        acknowledgedAt: Date? = nil
+    ) {
+        self.boutID = boutID
+        self.completionDate = completionDate
+        self.completionDay = completionDay
+        self.freshWorkTimestamp = freshWorkTimestamp
+        self.acknowledgedAt = acknowledgedAt
+    }
+
+    func acknowledging(at date: Date) -> ExerciseCompletionJournalEntry {
+        ExerciseCompletionJournalEntry(
+            boutID: boutID,
+            completionDate: completionDate,
+            completionDay: completionDay,
+            freshWorkTimestamp: date,
+            acknowledgedAt: date
+        )
+    }
 }
 
 /// A transient write-ahead journal spanning the exercise ledger and the

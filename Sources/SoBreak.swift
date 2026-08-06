@@ -266,7 +266,7 @@ final class AppSettings: ObservableObject {
 /// never resets the break clock.
 struct PersistedState {
     enum CoarsePhase: String {
-        case working, alert, grace, nagging
+        case working, alert, exerciseComplete, grace, nagging
     }
 
     enum LaunchDecision: Equatable {
@@ -669,6 +669,7 @@ struct Messages {
     static let graceCountdown = "wrapping up..."
     static let exerciseCountdown = "exercise starts in..."
     static let exerciseCountdownSubtitle = "finish up, or start whenever you're ready"
+    static let exerciseComplete = "exercise complete!"
     static let nagMessage = [
         "still here? you said you'd take a break. such betrayal.",
         "wow. much disappoint. doge has been very patient.",
@@ -804,6 +805,7 @@ enum AppPhase {
     case alertShown
     case exercising
     case exerciseCountdown
+    case exerciseComplete
     case graceCountdown
     case nagging
     case paused
@@ -891,6 +893,7 @@ class OverlayWindowController: NSObject, ObservableObject {
     @Published var showLockNow: Bool = false
     @Published var showFiveMore: Bool = false
     @Published var showStartExercise: Bool = false
+    @Published var showDismissSuccess: Bool = false
     @Published var exerciseFooter: String = ""
     @Published var permissionSettingsButtonTitle: String?
     @Published var countdownText: String = ""
@@ -910,6 +913,7 @@ class OverlayWindowController: NSObject, ObservableObject {
     var onLockNow: (() -> Void)?
     var onFiveMore: (() -> Void)?
     var onStartExercise: (() -> Void)?
+    var onDismissSuccess: (() -> Void)?
     var onOpenPermissionSettings: (() -> Void)?
 
     enum Position { case center, top }
@@ -1329,6 +1333,14 @@ struct OverlayView: View {
                         title: "Lock now",
                         color: Palette.suiCyan,
                         action: { controller.onLockNow?() }
+                    )
+                }
+
+                if controller.showDismissSuccess {
+                    PillButton(
+                        title: "Dismiss",
+                        color: Palette.suiCyan,
+                        action: { controller.onDismissSuccess?() }
                     )
                 }
             }
@@ -2415,6 +2427,7 @@ class SoBreakController: NSObject {
         switch phase {
         case .idle, .working, .paused: return .working
         case .alertPending, .alertShown, .exercising, .exerciseCountdown: return .alert
+        case .exerciseComplete: return .exerciseComplete
         case .graceCountdown: return .grace
         case .nagging: return .nagging
         }
@@ -2425,6 +2438,21 @@ class SoBreakController: NSObject {
     private func restorePersistedState() -> Bool {
         let saved = PersistedState.load()
         let now = Date()
+
+        // A completed exercise waits for explicit acknowledgement. It remains
+        // visible across relaunches, but stays hidden while the screen is locked.
+        if let entry = exerciseCompletionJournal.load(), entry.acknowledgedAt == nil {
+            let lockStart = Self.sessionScreenIsLocked
+                ? (saved.lockedAt ?? saved.lastAliveAt ?? now)
+                : nil
+            prepareExerciseCompletionState(lockedAt: lockStart)
+            if lockStart == nil {
+                showExerciseCompletionModal(playVictorySound: false)
+            }
+            updateMenuBarDisplay()
+            persistState()
+            return true
+        }
 
         // Pause survives relaunch regardless of everything else.
         if let until = saved.pausedUntil, until > now {
@@ -2483,7 +2511,7 @@ class SoBreakController: NSObject {
         case .grace, .nagging:
             // Killing the app mid-nag must not demote back to a snoozable alert.
             showNag()
-        case .working, .alert:
+        case .working, .alert, .exerciseComplete:
             // An overdue break re-fires via tick() within a second.
             break
         }
@@ -2644,6 +2672,13 @@ class SoBreakController: NSObject {
             )
             updateStatusMenuItem("Exercise break in progress")
 
+        case .exerciseComplete:
+            button.attributedTitle = NSAttributedString(
+                string: "✓",
+                attributes: [.foregroundColor: Palette.vividCyan, .font: NSFont.systemFont(ofSize: 14, weight: .bold)]
+            )
+            updateStatusMenuItem("Exercise complete")
+
         case .exerciseCountdown:
             if graceStartTime == nil {
                 button.attributedTitle = NSAttributedString(
@@ -2715,7 +2750,7 @@ class SoBreakController: NSObject {
     #endif
 
     private func settingsDidChange() {
-        if !settings.exerciseEnabled {
+        if !settings.exerciseEnabled, phase != .exerciseComplete {
             if phase == .exercising {
                 endExerciseSession(reason: .featureDisabled)
                 return
@@ -2826,6 +2861,12 @@ class SoBreakController: NSObject {
         NSLog("[SoBreak] Screen unlocked")
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if self.phase == .exerciseComplete {
+                self.lockedAt = nil
+                self.showExerciseCompletionModal(playVictorySound: false)
+                self.persistState()
+                return
+            }
             if self.restoreExerciseAlertAfterWake {
                 self.lockedAt = nil
                 self.restoreExerciseAlertAfterSleepIfNeeded()
@@ -2863,6 +2904,15 @@ class SoBreakController: NSObject {
         NSLog("[SoBreak] Screen locked — pausing timers")
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if self.phase == .exerciseComplete {
+                self.lockedAt = Date()
+                self.cancelAllTimers()
+                self.overlayController.dismiss()
+                self.hideDim()
+                self.updateMenuBarDisplay()
+                self.persistState()
+                return
+            }
             if self.phase == .exercising {
                 self.suspendExerciseForSleepIfNeeded()
                 return
@@ -3398,8 +3448,10 @@ class SoBreakController: NSObject {
 
     private func resetExerciseAlertPresentation() {
         overlayController.showStartExercise = false
+        overlayController.showDismissSuccess = false
         overlayController.exerciseFooter = ""
         overlayController.onStartExercise = nil
+        overlayController.onDismissSuccess = nil
         configurePermissionSettingsAction(for: nil)
     }
 
@@ -3777,13 +3829,6 @@ class SoBreakController: NSObject {
 
         exerciseCompletionJournal.save(entry)
         _ = exerciseLedger.ensureCompletedBout(id: boutID, completionDay: completionDay)
-        beginFreshWorkCycleAfterExercise(at: completionDate)
-
-        let workStateIsDurable = PersistedState.load().representsCompletedExercise(at: completionDate)
-        if workStateIsDurable,
-           exerciseLedger.hasAppliedBout(id: boutID, completionDay: completionDay) {
-            exerciseCompletionJournal.clear(matching: boutID)
-        }
 
         exerciseSession.finishSuccess()
         manualExerciseSession = false
@@ -3791,9 +3836,79 @@ class SoBreakController: NSObject {
         stopExerciseTransport()
         clearExercisePanelState()
         dueAlertSnapshot = nil
+        prepareExerciseCompletionState()
+        showExerciseCompletionModal(playVictorySound: true)
         updateMenuBarDisplay()
-        NSSound(named: "Glass")?.play()
-        showConfirmationToast("Bout complete · \(exerciseLedger.completedCount) of \(settings.exerciseDailyQuota) today")
+        persistState()
+    }
+
+    private func prepareExerciseCompletionState(lockedAt: Date? = nil) {
+        phase = .exerciseComplete
+        workStartTime = nil
+        snoozeCount = 0
+        snoozeUntil = nil
+        mediaHoldoffEndedAt = nil
+        alertPendingSince = nil
+        graceStartTime = nil
+        customWorkDuration = nil
+        pomodoroStartTime = nil
+        activeWorkDuration = nil
+        activeAmberLeadTime = nil
+        snoozeUnlockAt = nil
+        pendingSnoozeDuration = nil
+        fiveMoreUnlockAt = nil
+        fiveMoreClickCount = 0
+        self.lockedAt = lockedAt
+        pausedUntil = nil
+        restoreExerciseAlertAfterWake = false
+    }
+
+    private func showExerciseCompletionModal(playVictorySound: Bool) {
+        phase = .exerciseComplete
+        let dogeEnum = DogeImage.focused2Flex
+        overlayController.dogeImageEnum = dogeEnum
+        overlayController.dogeImage = dogeEnum.nsImage
+        overlayController.borderColor = Palette.suiCyan
+        overlayController.backgroundTint = Palette.suiPaper
+        overlayController.message = Messages.exerciseComplete
+        overlayController.subtitle = "bout \(exerciseLedger.completedCount) of \(settings.exerciseDailyQuota) done. enjoy your break."
+        overlayController.showSnooze = false
+        overlayController.showTakeBreak = false
+        overlayController.showLockNow = false
+        overlayController.showFiveMore = false
+        overlayController.showStartExercise = false
+        overlayController.showDismissSuccess = true
+        overlayController.showCountdown = false
+        overlayController.exerciseFooter = ""
+        configurePermissionSettingsAction(for: nil)
+        overlayController.onDismissSuccess = { [weak self] in self?.dismissExerciseCompletion() }
+        overlayController.isCompact = false
+        showDim(opacity: 0.2, blocking: true)
+        overlayController.show(playSound: false, position: .center)
+
+        if playVictorySound {
+            NSSound(named: "Hero")?.play()
+        }
+    }
+
+    private func dismissExerciseCompletion() {
+        guard phase == .exerciseComplete else { return }
+        let acknowledgedAt = Date()
+        let entry = exerciseCompletionJournal.load()
+        if let entry {
+            exerciseCompletionJournal.save(entry.acknowledging(at: acknowledgedAt))
+        }
+
+        beginFreshWorkCycleAfterExercise(at: acknowledgedAt)
+
+        if let entry,
+           PersistedState.load().representsCompletedExercise(at: acknowledgedAt),
+           exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
+            exerciseCompletionJournal.clear(matching: entry.boutID)
+        }
+        overlayController.showDismissSuccess = false
+        overlayController.onDismissSuccess = nil
+        updateMenuBarDisplay()
     }
 
     private func beginFreshWorkCycleAfterExercise(at date: Date) {
@@ -3824,10 +3939,11 @@ class SoBreakController: NSObject {
     private func reconcileExerciseCompletionIfNeeded() {
         guard let entry = exerciseCompletionJournal.load() else { return }
         _ = exerciseLedger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
+        guard let acknowledgedAt = entry.acknowledgedAt else { return }
         var workState = PersistedState.load()
-        workState.resetForCompletedExercise(at: entry.freshWorkTimestamp)
+        workState.resetForCompletedExercise(at: acknowledgedAt)
         workState.save()
-        if PersistedState.load().representsCompletedExercise(at: entry.freshWorkTimestamp),
+        if PersistedState.load().representsCompletedExercise(at: acknowledgedAt),
            exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
             exerciseCompletionJournal.clear(matching: entry.boutID)
         }
@@ -4251,7 +4367,7 @@ class SoBreakController: NSObject {
     #if DEBUG
     func cycleDebugPreview() {
         debugPreviewStep += 1
-        if debugPreviewStep > 11 { debugPreviewStep = 0 }
+        if debugPreviewStep > 12 { debugPreviewStep = 0 }
 
         // Clean up before showing next state
         overlayController.dismiss()
@@ -4312,6 +4428,10 @@ class SoBreakController: NSObject {
         case 11:
             stepName = "Exercise failure"
             showDebugExercisePanel(mode: .failed(message: "WHOOP reconnect attempts were exhausted"), bpm: 0, qualifyingDuration: 0)
+        case 12:
+            stepName = "Exercise complete"
+            prepareExerciseCompletionState()
+            showExerciseCompletionModal(playVictorySound: false)
         default:
             stepName = "Unknown"
         }
@@ -4325,6 +4445,12 @@ class SoBreakController: NSObject {
 
     func showExerciseCountdownPreviewForDebugVerification() {
         beginExerciseCountdown(origin: .manual)
+    }
+
+    func showExerciseCompletionPreviewForDebugVerification() {
+        prepareExerciseCompletionState()
+        showExerciseCompletionModal(playVictorySound: false)
+        overlayController.onDismissSuccess = {}
     }
 
     private func showDebugExercisePanel(
@@ -4500,6 +4626,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--show-exercise-countdown-preview") {
             DispatchQueue.main.async { [controller] in
                 controller.showExerciseCountdownPreviewForDebugVerification()
+            }
+        }
+        if CommandLine.arguments.contains("--show-exercise-completion-preview") {
+            DispatchQueue.main.async { [controller] in
+                controller.showExerciseCompletionPreviewForDebugVerification()
             }
         }
         #endif

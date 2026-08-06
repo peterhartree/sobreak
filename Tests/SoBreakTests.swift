@@ -521,6 +521,7 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
     assertTrue(source.contains("case exercising"), "Active exercise should be an explicit app phase")
     assertTrue(source.contains("case .alertPending, .alertShown, .exercising, .exerciseCountdown: return .alert"), "Exercise and its countdown must persist as a coarse due alert")
+    assertTrue(source.contains("case .exerciseComplete: return .exerciseComplete"), "Unacknowledged success must persist as its own phase")
     assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
     assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
     assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
@@ -587,6 +588,17 @@ test("Exercise breaks use a two-minute start countdown with an immediate action"
     assertTrue(source.contains("title: \"Start exercise now\""), "The compact countdown should allow exercise to start immediately")
     assertTrue(source.contains("if phase == .exerciseCountdown"), "The timer tick should handle exercise countdown expiry")
     assertTrue(source.contains("startExerciseAfterCountdown()"), "Expiry and the immediate action should share one exercise start path")
+}
+
+test("Exercise completion waits for dismissal and survives screen lock") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("case exerciseComplete"), "Completed exercise should have a dedicated app phase")
+    assertTrue(source.contains("showDismissSuccess: Bool = false"), "The success modal should expose a persistent dismiss action")
+    assertTrue(source.contains("private func dismissExerciseCompletion()"), "Dismissal should own the transition to a fresh work cycle")
+    assertTrue(source.contains("entry.acknowledging(at: acknowledgedAt)"), "Dismissal should be journalled before starting work")
+    assertTrue(source.contains("if self.phase == .exerciseComplete"), "Screen lock and unlock should preserve the success state")
+    assertTrue(source.contains("NSSound(named: \"Hero\")?.play()"), "Completion should play the victory sound")
+    assertTrue(!source.contains("beginFreshWorkCycleAfterExercise(at: completionDate)"), "Completion itself must not start a new work cycle")
 }
 
 test("Exercise panel is large and legible at a distance") {

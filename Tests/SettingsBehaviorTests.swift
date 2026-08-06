@@ -570,12 +570,25 @@ struct SettingsBehaviorTestRunner {
 
         journal.save(entry)
         try expectEqual(journal.load(), entry, "The journal is durable before either completion write")
+        let encodedEntry = try JSONEncoder().encode(entry)
+        guard var legacyObject = try JSONSerialization.jsonObject(with: encodedEntry) as? [String: Any] else {
+            throw TestFailure(description: "Encoded journal should be a JSON object")
+        }
+        legacyObject.removeValue(forKey: "acknowledgedAt")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let legacyEntry = try JSONDecoder().decode(ExerciseCompletionJournalEntry.self, from: legacyData)
+        try expectEqual(legacyEntry.acknowledgedAt, nil, "Pre-acknowledgement journals from older builds remain readable")
         try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Recovery applies the bout once")
         try expectEqual(ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay), 1, "Reapplying the same journal is idempotent")
         try expectEqual(ledger.completedCount, 1, "Exactly one daily credit survives recovery")
 
         let relaunchedJournal = ExerciseCompletionJournalStore(defaults: defaults)
         try expectEqual(relaunchedJournal.load(), entry, "A crash before clearing leaves recovery evidence")
+        let acknowledgedAt = completedAt.addingTimeInterval(300)
+        let acknowledged = entry.acknowledging(at: acknowledgedAt)
+        journal.save(acknowledged)
+        try expectEqual(journal.load()?.acknowledgedAt, acknowledgedAt, "Success acknowledgement is durable before work restarts")
+        try expectEqual(journal.load()?.freshWorkTimestamp, acknowledgedAt, "Acknowledgement records the deferred work-start timestamp")
         _ = ledger.ensureCompletedBout(id: entry.boutID, completionDay: entry.completionDay)
         relaunchedJournal.clear(matching: entry.boutID)
         try expectEqual(relaunchedJournal.load(), nil, "The matching journal clears after both stores agree")
