@@ -1330,7 +1330,7 @@ struct OverlayView: View {
 
                 if controller.showLockNow {
                     PillButton(
-                        title: "Lock now",
+                        title: "Lock screen",
                         color: Palette.suiCyan,
                         action: { controller.onLockNow?() }
                     )
@@ -1338,7 +1338,7 @@ struct OverlayView: View {
 
                 if controller.showDismissSuccess {
                     PillButton(
-                        title: "Dismiss",
+                        title: "Start new work session",
                         color: Palette.suiCyan,
                         action: { controller.onDismissSuccess?() }
                     )
@@ -1383,7 +1383,7 @@ struct OverlayView: View {
 
             if controller.showLockNow {
                 PillButton(
-                    title: "Lock now",
+                    title: "Lock screen",
                     color: Palette.suiCyan,
                     size: .compact,
                     action: { controller.onLockNow?() }
@@ -2336,6 +2336,8 @@ class SoBreakController: NSObject {
     private var exerciseUserActivityAssertionID: IOPMAssertionID = IOPMAssertionID(kIOPMNullAssertionID)
     private var exerciseKeepAwakeTimer: Timer?
     private var exerciseAudibleZone: ExerciseAudibleZone = .below
+    private var exerciseStartedAt: Date?
+    private var lastExerciseProgressLogAt: TimeInterval?
     private var permissionSettingsHandOffDestination: PermissionSettingsDestination?
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var restoreExerciseAlertAfterWake = false
@@ -2442,6 +2444,7 @@ class SoBreakController: NSObject {
         // A completed exercise waits for explicit acknowledgement. It remains
         // visible across relaunches, but stays hidden while the screen is locked.
         if let entry = exerciseCompletionJournal.load(), entry.acknowledgedAt == nil {
+            NSLog("[SoBreak] Restoring unacknowledged exercise completion (bout: \(entry.boutID.uuidString))")
             let lockStart = Self.sessionScreenIsLocked
                 ? (saved.lockedAt ?? saved.lastAliveAt ?? now)
                 : nil
@@ -3403,6 +3406,12 @@ class SoBreakController: NSObject {
         )
         exerciseSessionGeneration = generation
         activeExerciseConfiguration = configuration
+        NSLog(
+            "[SoBreak] Exercise preflight started "
+                + "(origin: \(String(describing: origin)), snoozes: \(dueAlertSnapshot?.snoozeCount ?? snoozeCount), "
+                + "fast goal: \(configuration.targetBPM)+ BPM for \(Int(configuration.qualifyingDuration))s, "
+                + "steady goal: \(configuration.lightTargetBPM)+ BPM for \(Int(configuration.lightQualifyingDuration))s)"
+        )
         updatePomodoroMenuItems()
         persistState()
         whoopHeartRateClient.startPreflight()
@@ -3504,6 +3513,7 @@ class SoBreakController: NSObject {
         switch state {
         case .ready(let bpm):
             exerciseSession.sensorReady(bpm: bpm, generation: generation)
+            NSLog("[SoBreak] Exercise sensor ready")
             if manualExerciseRequestPending, let configuration = activeExerciseConfiguration {
                 manualExerciseRequestPending = false
                 if activateExercise(configuration: configuration, generation: generation) {
@@ -3546,6 +3556,7 @@ class SoBreakController: NSObject {
             if case .completed(let boutID) = effect {
                 completeExerciseBout(id: boutID)
             } else if case .progress(let update) = effect {
+                logExerciseProgressIfNeeded(update)
                 updateExercisePanelForActive(
                     bpm: bpm,
                     qualifyingDuration: update.qualifyingDuration,
@@ -3561,6 +3572,10 @@ class SoBreakController: NSObject {
 
         case .reconnecting(let attempt):
             exerciseSession.sensorReconnecting(attempt: attempt, generation: generation)
+            NSLog(
+                "[SoBreak] Exercise sensor reconnecting "
+                    + "(attempt: \(attempt), \(exerciseProgressSummary(for: exerciseSession.state)))"
+            )
             exercisePanelController.mode = .reconnecting(attempt: attempt)
             if case .reconnecting(_, let qualifyingDuration, let lightQualifyingDuration) = exerciseSession.state {
                 exercisePanelController.qualifyingDuration = qualifyingDuration
@@ -3571,10 +3586,16 @@ class SoBreakController: NSObject {
             exercisePanelController.show()
 
         case .failed(let failure):
+            let progressBeforeFailure = exerciseProgressSummary(for: exerciseSession.state)
             let effect = exerciseSession.sensorFailed(
                 failure,
                 generation: generation,
                 showFailureForPreflight: phase == .exercising
+            )
+            NSLog(
+                "[SoBreak] Exercise sensor failed "
+                    + "(failure: \(failure.description), effect: \(String(describing: effect)), "
+                    + "\(progressBeforeFailure))"
             )
             if manualExerciseRequestPending {
                 cancelExerciseOpportunity(reason: .ended)
@@ -3623,6 +3644,8 @@ class SoBreakController: NSObject {
         activeExerciseConfiguration = configuration
         retryShouldResumeExercise = false
         phase = .exercising
+        exerciseStartedAt = Date()
+        lastExerciseProgressLogAt = nil
         overlayController.dismiss()
         // Keep the rest of the screen blocked, exactly as during the due alert:
         // the exercise panel floats above this dim, everything else is inert.
@@ -3641,6 +3664,11 @@ class SoBreakController: NSObject {
         exerciseTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
             self?.endExerciseSession(reason: .timedOut)
         }
+        NSLog(
+            "[SoBreak] Exercise started "
+                + "(timeout: 300s, fast goal: \(configuration.targetBPM)+ BPM for \(Int(configuration.qualifyingDuration))s, "
+                + "steady goal: \(configuration.lightTargetBPM)+ BPM for \(Int(configuration.lightQualifyingDuration))s)"
+        )
         updateMenuBarDisplay()
         persistState()
         return true
@@ -3670,6 +3698,36 @@ class SoBreakController: NSObject {
         exercisePanelController.lightQualifyingDuration = lightQualifyingDuration
     }
 
+    private func logExerciseProgressIfNeeded(_ update: ExerciseProgressUpdate) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard lastExerciseProgressLogAt.map({ now - $0 >= 15 }) ?? true else { return }
+        lastExerciseProgressLogAt = now
+
+        let fastGoal = Int(activeExerciseConfiguration?.qualifyingDuration ?? 0)
+        let steadyGoal = Int(activeExerciseConfiguration?.lightQualifyingDuration ?? 0)
+        NSLog(
+            "[SoBreak] Exercise progress "
+                + "(fast: \(Int(update.qualifyingDuration))/\(fastGoal)s, "
+                + "steady: \(Int(update.lightQualifyingDuration))/\(steadyGoal)s)"
+        )
+    }
+
+    private func exerciseProgressSummary(for state: ExerciseSessionState) -> String {
+        switch state {
+        case .exercising(_, let fast, let steady), .reconnecting(_, let fast, let steady):
+            let fastGoal = Int(activeExerciseConfiguration?.qualifyingDuration ?? 0)
+            let steadyGoal = Int(activeExerciseConfiguration?.lightQualifyingDuration ?? 0)
+            return "fast: \(Int(fast))/\(fastGoal)s, steady: \(Int(steady))/\(steadyGoal)s"
+        case .failed(_, let fast):
+            let fastGoal = Int(activeExerciseConfiguration?.qualifyingDuration ?? 0)
+            return "fast: \(Int(fast))/\(fastGoal)s"
+        case .completed:
+            return "completion threshold reached"
+        case .idle, .preflighting, .ready:
+            return "no active progress"
+        }
+    }
+
     private enum ExerciseAudibleZone {
         case below, light, high
     }
@@ -3679,11 +3737,19 @@ class SoBreakController: NSObject {
     private func updateExerciseZoneSound(zone: ExerciseAudibleZone) {
         guard zone != exerciseAudibleZone else { return }
         exerciseAudibleZone = zone
+        let zoneName: String
         switch zone {
-        case .high: NSSound(named: "Ping")?.play()
-        case .light: NSSound(named: "Tink")?.play()
-        case .below: NSSound(named: "Basso")?.play()
+        case .high:
+            zoneName = "fast"
+            NSSound(named: "Ping")?.play()
+        case .light:
+            zoneName = "steady"
+            NSSound(named: "Tink")?.play()
+        case .below:
+            zoneName = "below threshold"
+            NSSound(named: "Basso")?.play()
         }
+        NSLog("[SoBreak] Exercise effort zone changed (zone: \(zoneName))")
     }
 
     private func retryExerciseAfterFailure() {
@@ -3711,7 +3777,14 @@ class SoBreakController: NSObject {
     private func endExerciseSession(reason: ExerciseSessionTerminalReason) {
         let wasManual = manualExerciseSession
         let reminderOrigin = reminderExerciseOrigin
+        let elapsed = exerciseStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+        let progress = exerciseProgressSummary(for: exerciseSession.state)
         let effect = exerciseSession.terminate(reason)
+        NSLog(
+            "[SoBreak] Exercise ended "
+                + "(reason: \(String(describing: reason)), elapsed: \(elapsed)s, \(progress), "
+                + "effect: \(String(describing: effect)))"
+        )
         stopExerciseTransport()
         clearExercisePanelState()
         hideDim()
@@ -3763,6 +3836,8 @@ class SoBreakController: NSObject {
         exercisePanelController.dismiss()
         activeExerciseConfiguration = nil
         retryShouldResumeExercise = false
+        exerciseStartedAt = nil
+        lastExerciseProgressLogAt = nil
     }
 
     /// A display-sleep assertion alone does not stop the screen saver or the
@@ -3827,6 +3902,9 @@ class SoBreakController: NSObject {
             freshWorkTimestamp: completionDate
         )
 
+        let elapsed = exerciseStartedAt.map { Int(completionDate.timeIntervalSince($0)) } ?? 0
+        NSLog("[SoBreak] Exercise completed (bout: \(boutID.uuidString), elapsed: \(elapsed)s)")
+
         exerciseCompletionJournal.save(entry)
         _ = exerciseLedger.ensureCompletedBout(id: boutID, completionDay: completionDay)
 
@@ -3865,6 +3943,11 @@ class SoBreakController: NSObject {
 
     private func showExerciseCompletionModal(playVictorySound: Bool) {
         phase = .exerciseComplete
+        NSLog(
+            "[SoBreak] Showing exercise completion "
+                + "(bout: \(exerciseLedger.completedCount)/\(settings.exerciseDailyQuota), "
+                + "victory sound: \(playVictorySound))"
+        )
         let dogeEnum = DogeImage.focused2Flex
         overlayController.dogeImageEnum = dogeEnum
         overlayController.dogeImage = dogeEnum.nsImage
@@ -3874,7 +3957,7 @@ class SoBreakController: NSObject {
         overlayController.subtitle = "bout \(exerciseLedger.completedCount) of \(settings.exerciseDailyQuota) done. enjoy your break."
         overlayController.showSnooze = false
         overlayController.showTakeBreak = false
-        overlayController.showLockNow = false
+        overlayController.showLockNow = true
         overlayController.showFiveMore = false
         overlayController.showStartExercise = false
         overlayController.showDismissSuccess = true
@@ -3882,6 +3965,7 @@ class SoBreakController: NSObject {
         overlayController.exerciseFooter = ""
         configurePermissionSettingsAction(for: nil)
         overlayController.onDismissSuccess = { [weak self] in self?.dismissExerciseCompletion() }
+        overlayController.onLockNow = { [weak self] in self?.lockScreenAfterExerciseCompletion() }
         overlayController.isCompact = false
         showDim(opacity: 0.2, blocking: true)
         overlayController.show(playSound: false, position: .center)
@@ -3894,6 +3978,7 @@ class SoBreakController: NSObject {
     private func dismissExerciseCompletion() {
         guard phase == .exerciseComplete else { return }
         let acknowledgedAt = Date()
+        NSLog("[SoBreak] Exercise completion acknowledged — starting new work session")
         let entry = exerciseCompletionJournal.load()
         if let entry {
             exerciseCompletionJournal.save(entry.acknowledging(at: acknowledgedAt))
@@ -3906,9 +3991,18 @@ class SoBreakController: NSObject {
            exerciseLedger.hasAppliedBout(id: entry.boutID, completionDay: entry.completionDay) {
             exerciseCompletionJournal.clear(matching: entry.boutID)
         }
+        overlayController.showLockNow = false
         overlayController.showDismissSuccess = false
+        overlayController.onLockNow = nil
         overlayController.onDismissSuccess = nil
         updateMenuBarDisplay()
+    }
+
+    private func lockScreenAfterExerciseCompletion() {
+        guard phase == .exerciseComplete else { return }
+        NSLog("[SoBreak] Exercise completion acknowledged — resetting work session and locking screen")
+        dismissExerciseCompletion()
+        lockScreen()
     }
 
     private func beginFreshWorkCycleAfterExercise(at date: Date) {
@@ -3934,6 +4028,7 @@ class SoBreakController: NSObject {
         pausedUntil = nil
         restoreExerciseAlertAfterWake = false
         persistState()
+        NSLog("[SoBreak] Work session reset after exercise (started: \(date))")
     }
 
     private func reconcileExerciseCompletionIfNeeded() {

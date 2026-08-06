@@ -594,11 +594,23 @@ test("Exercise completion waits for dismissal and survives screen lock") {
     let source = sourceFileContents()
     assertTrue(source.contains("case exerciseComplete"), "Completed exercise should have a dedicated app phase")
     assertTrue(source.contains("showDismissSuccess: Bool = false"), "The success modal should expose a persistent dismiss action")
+    assertTrue(source.contains("title: \"Start new work session\""), "The success modal should label the fresh-cycle action explicitly")
+    assertTrue(source.contains("private func lockScreenAfterExerciseCompletion()"), "The success modal should offer a lock-screen action")
+    assertTrue(source.contains("overlayController.showLockNow = true"), "The success modal should show the lock-screen action")
     assertTrue(source.contains("private func dismissExerciseCompletion()"), "Dismissal should own the transition to a fresh work cycle")
     assertTrue(source.contains("entry.acknowledging(at: acknowledgedAt)"), "Dismissal should be journalled before starting work")
     assertTrue(source.contains("if self.phase == .exerciseComplete"), "Screen lock and unlock should preserve the success state")
     assertTrue(source.contains("NSSound(named: \"Hero\")?.play()"), "Completion should play the victory sound")
     assertTrue(!source.contains("beginFreshWorkCycleAfterExercise(at: completionDate)"), "Completion itself must not start a new work cycle")
+}
+
+test("Exercise lifecycle emits diagnostic logs without storing heart-rate samples") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("[SoBreak] Exercise preflight started"), "Exercise diagnostics should record preflight")
+    assertTrue(source.contains("[SoBreak] Exercise progress"), "Exercise diagnostics should periodically record credited duration")
+    assertTrue(source.contains("[SoBreak] Exercise ended"), "Exercise diagnostics should record terminal reasons and final progress")
+    assertTrue(source.contains("[SoBreak] Exercise completed"), "Exercise diagnostics should record successful completion")
+    assertTrue(!source.contains("Exercise BPM sample"), "Exercise diagnostics should not log individual heart-rate samples")
 }
 
 test("Exercise panel is large and legible at a distance") {
