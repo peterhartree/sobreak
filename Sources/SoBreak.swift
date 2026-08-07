@@ -3672,12 +3672,12 @@ class SoBreakController: NSObject {
         configureExercisePanel(configuration: configuration, bpm: startingBPM)
         whoopHeartRateClient.beginExerciseStreaming()
         exerciseTimeoutTimer?.invalidate()
-        exerciseTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+        exerciseTimeoutTimer = Timer.scheduledTimer(withTimeInterval: configuration.sessionTimeout, repeats: false) { [weak self] _ in
             self?.endExerciseSession(reason: .timedOut)
         }
         NSLog(
             "[SoBreak] Exercise started "
-                + "(timeout: 300s, fast goal: \(configuration.targetBPM)+ BPM for \(Int(configuration.qualifyingDuration))s, "
+                + "(timeout: \(Int(configuration.sessionTimeout))s, fast goal: \(configuration.targetBPM)+ BPM for \(Int(configuration.qualifyingDuration))s, "
                 + "steady goal: \(configuration.lightTargetBPM)+ BPM for \(Int(configuration.lightQualifyingDuration))s)"
         )
         updateMenuBarDisplay()

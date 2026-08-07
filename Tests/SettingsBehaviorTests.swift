@@ -244,6 +244,7 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(settings.exerciseDailyQuota, 3, "Daily quota default")
         try expectEqual(settings.exerciseTargetBPM, 100, "Target BPM default")
         try expectEqual(settings.exerciseQualifyingSeconds, 60, "Qualifying duration default")
+        try expectEqual(settings.exerciseConfiguration.sessionTimeout, 480, "Default session leaves five minutes beyond the longest target")
 
         settings.exerciseEnabled = true
         settings.exerciseAllowedSSIDs = ["OTHER"]
@@ -287,6 +288,12 @@ struct SettingsBehaviorTestRunner {
 
         let hugeDuration = ExerciseConfiguration(qualifyingDuration: .greatestFiniteMagnitude)
         try expectEqual(hugeDuration.qualifyingDuration, TimeInterval(ExerciseConfiguration.qualifyingSecondsRange.upperBound), "Huge finite duration clamps without overflowing")
+
+        let longSteadyTier = ExerciseConfiguration(
+            qualifyingDuration: 600,
+            lightQualifyingDuration: 1_800
+        )
+        try expectEqual(longSteadyTier.sessionTimeout, 2_100, "Every configurable target remains achievable before timeout")
     }
 
     static func testExerciseSettingsBypassGate() throws {

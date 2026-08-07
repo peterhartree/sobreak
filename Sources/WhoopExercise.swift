@@ -15,6 +15,7 @@ struct ExerciseConfiguration: Equatable {
     static let defaultQualifyingSeconds = 60
     static let defaultLightTargetBPM = 75
     static let defaultLightQualifyingSeconds = 180
+    static let sessionTimeoutHeadroom: TimeInterval = 5 * 60
 
     static let dailyQuotaRange = 1...24
     static let targetBPMRange = 40...220
@@ -29,6 +30,12 @@ struct ExerciseConfiguration: Equatable {
     var qualifyingDuration: TimeInterval
     var lightTargetBPM: Int
     var lightQualifyingDuration: TimeInterval
+
+    /// Keeps the session bounded while ensuring every configurable cumulative
+    /// target can be completed, with time for warming up and brief zone dips.
+    var sessionTimeout: TimeInterval {
+        max(qualifyingDuration, lightQualifyingDuration) + Self.sessionTimeoutHeadroom
+    }
 
     init(
         isEnabled: Bool = defaultIsEnabled,

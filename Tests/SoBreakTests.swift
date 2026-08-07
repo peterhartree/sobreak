@@ -525,7 +525,7 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
     assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
     assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
-    assertTrue(source.contains("withTimeInterval: 300"), "An exercise session should have a five-minute hard limit")
+    assertTrue(source.contains("withTimeInterval: configuration.sessionTimeout"), "The exercise timeout should follow the snapshotted cumulative target")
     assertTrue(source.contains("exerciseCompletionJournal.save(entry)"), "Success should write its recovery journal first")
     assertTrue(source.contains("exerciseLedger.ensureCompletedBout"), "Success and launch recovery should apply idempotent credit")
     assertTrue(source.contains("reconcileExerciseCompletionIfNeeded()"), "Launch should reconcile interrupted success before restoring UI")
