@@ -4286,6 +4286,7 @@ class SoBreakController: NSObject {
             return
         }
 
+        cancelExerciseOpportunity(reason: .normalBreak)
         fiveMoreUnlockAt = nil
         fiveMoreClickCount += 1
         phase = .graceCountdown

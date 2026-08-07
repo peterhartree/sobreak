@@ -590,6 +590,21 @@ test("Exercise breaks use a two-minute start countdown with an immediate action"
     assertTrue(source.contains("startExerciseAfterCountdown()"), "Expiry and the immediate action should share one exercise start path")
 }
 
+test("Final extension clears the stale exercise action") {
+    let source = sourceFileContents()
+    guard let functionStart = source.range(of: "private func fiveMoreMinutes()"),
+          let functionEnd = source.range(of: "// MARK: - Pause", range: functionStart.upperBound..<source.endIndex) else {
+        assertTrue(false, "The final-extension implementation should remain discoverable")
+        return
+    }
+
+    let functionBody = source[functionStart.lowerBound..<functionEnd.lowerBound]
+    assertTrue(
+        functionBody.contains("cancelExerciseOpportunity(reason: .normalBreak)"),
+        "Starting the final extension should remove the exercise button and callback inherited from the nag"
+    )
+}
+
 test("Exercise completion waits for dismissal and survives screen lock") {
     let source = sourceFileContents()
     assertTrue(source.contains("case exerciseComplete"), "Completed exercise should have a dedicated app phase")
