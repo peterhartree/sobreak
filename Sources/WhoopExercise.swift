@@ -15,7 +15,7 @@ struct ExerciseConfiguration: Equatable {
     static let defaultQualifyingSeconds = 60
     static let defaultLightTargetBPM = 75
     static let defaultLightQualifyingSeconds = 180
-    static let sessionTimeoutHeadroom: TimeInterval = 5 * 60
+    static let sessionDurationLimit: TimeInterval = 15 * 60
 
     static let dailyQuotaRange = 1...24
     static let targetBPMRange = 40...220
@@ -30,12 +30,6 @@ struct ExerciseConfiguration: Equatable {
     var qualifyingDuration: TimeInterval
     var lightTargetBPM: Int
     var lightQualifyingDuration: TimeInterval
-
-    /// Keeps the session bounded while ensuring every configurable cumulative
-    /// target can be completed, with time for warming up and brief zone dips.
-    var sessionTimeout: TimeInterval {
-        max(qualifyingDuration, lightQualifyingDuration) + Self.sessionTimeoutHeadroom
-    }
 
     init(
         isEnabled: Bool = defaultIsEnabled,
@@ -603,6 +597,16 @@ struct ExerciseProgressAccumulator {
         return update(didComplete: false)
     }
 
+    /// Break the sample chains without discarding earned cumulative progress.
+    /// The first sample after resuming establishes a new baseline, so time
+    /// spent on the paused modal can never count towards either tier.
+    mutating func pause() {
+        lastSampleAt = nil
+        lastSampleBPM = nil
+        lastQualifyingSampleAt = nil
+        lastLightQualifyingSampleAt = nil
+    }
+
     static func isSampleFresh(sampledAt: TimeInterval, now: TimeInterval) -> Bool {
         guard sampledAt.isFinite, now.isFinite, now >= sampledAt else { return false }
         return now - sampledAt <= maximumSampleGap
@@ -629,6 +633,7 @@ enum ExerciseSessionState: Equatable {
     case ready(bpm: Int)
     case exercising(bpm: Int, qualifyingDuration: TimeInterval, lightQualifyingDuration: TimeInterval)
     case reconnecting(attempt: Int, qualifyingDuration: TimeInterval, lightQualifyingDuration: TimeInterval)
+    case paused(qualifyingDuration: TimeInterval, lightQualifyingDuration: TimeInterval)
     case failed(failure: WhoopFailure, qualifyingDuration: TimeInterval)
     case completed(boutID: UUID)
 }
@@ -670,6 +675,10 @@ struct ExerciseSessionStateMachine {
     private(set) var alertID: UUID?
     private(set) var originalSnoozeCount = 0
     private var progress: ExerciseProgressAccumulator?
+
+    var hasRetainedProgress: Bool { progress != nil }
+    var qualifyingDuration: TimeInterval { progress?.qualifyingDuration ?? 0 }
+    var lightQualifyingDuration: TimeInterval { progress?.lightQualifyingDuration ?? 0 }
 
     @discardableResult
     mutating func beginPreflight(alertID: UUID, snoozeCount: Int) -> Int {
@@ -754,6 +763,52 @@ struct ExerciseSessionStateMachine {
             qualifyingDuration: progress?.qualifyingDuration ?? 0,
             lightQualifyingDuration: progress?.lightQualifyingDuration ?? 0
         )
+    }
+
+    @discardableResult
+    mutating func pauseForSessionLimit() -> Bool {
+        switch state {
+        case .exercising, .reconnecting, .preflighting, .ready, .failed:
+            break
+        default:
+            return false
+        }
+        guard var accumulator = progress else { return false }
+        accumulator.pause()
+        progress = accumulator
+        generation &+= 1
+        state = .paused(
+            qualifyingDuration: accumulator.qualifyingDuration,
+            lightQualifyingDuration: accumulator.lightQualifyingDuration
+        )
+        return true
+    }
+
+    mutating func beginResumePreflight() -> Int? {
+        guard progress != nil else { return nil }
+        switch state {
+        case .paused, .failed:
+            break
+        default:
+            return nil
+        }
+        generation &+= 1
+        state = .preflighting
+        return generation
+    }
+
+    @discardableResult
+    mutating func resumeExercise(bpm: Int, generation eventGeneration: Int) -> Bool {
+        guard eventGeneration == generation,
+              bpm > 0,
+              case .ready = state,
+              let progress else { return false }
+        state = .exercising(
+            bpm: bpm,
+            qualifyingDuration: progress.qualifyingDuration,
+            lightQualifyingDuration: progress.lightQualifyingDuration
+        )
+        return true
     }
 
     mutating func sensorFailed(

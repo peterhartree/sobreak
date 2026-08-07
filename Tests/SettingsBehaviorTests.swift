@@ -81,6 +81,7 @@ struct SettingsBehaviorTestRunner {
             ("exercise light tier credits nested zones and completes either way", testExerciseLightTierProgress),
             ("exercise configuration sanitises the light tier", testExerciseLightTierConfiguration),
             ("exercise lifecycle preserves the due alert and completes once", testExerciseLifecycle),
+            ("exercise session pause preserves progress and breaks sample continuity", testExerciseSessionPauseAndResume),
             ("exercise terminal paths restore or leave the due flow correctly", testExerciseTerminalPaths),
             ("exercise completion journal reconciles idempotently", testExerciseCompletionRecovery),
             ("completed exercise resets the persisted work cycle", testCompletedExerciseWorkCycle),
@@ -244,7 +245,7 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(settings.exerciseDailyQuota, 3, "Daily quota default")
         try expectEqual(settings.exerciseTargetBPM, 100, "Target BPM default")
         try expectEqual(settings.exerciseQualifyingSeconds, 60, "Qualifying duration default")
-        try expectEqual(settings.exerciseConfiguration.sessionTimeout, 480, "Default session leaves five minutes beyond the longest target")
+        try expectEqual(ExerciseConfiguration.sessionDurationLimit, 900, "Exercise sessions pause after 15 minutes")
 
         settings.exerciseEnabled = true
         settings.exerciseAllowedSSIDs = ["OTHER"]
@@ -289,11 +290,6 @@ struct SettingsBehaviorTestRunner {
         let hugeDuration = ExerciseConfiguration(qualifyingDuration: .greatestFiniteMagnitude)
         try expectEqual(hugeDuration.qualifyingDuration, TimeInterval(ExerciseConfiguration.qualifyingSecondsRange.upperBound), "Huge finite duration clamps without overflowing")
 
-        let longSteadyTier = ExerciseConfiguration(
-            qualifyingDuration: 600,
-            lightQualifyingDuration: 1_800
-        )
-        try expectEqual(longSteadyTier.sessionTimeout, 2_100, "Every configurable target remains achievable before timeout")
     }
 
     static func testExerciseSettingsBypassGate() throws {
@@ -645,6 +641,92 @@ struct SettingsBehaviorTestRunner {
         try expectEqual(reconnecting.state, .reconnecting(attempt: 1, qualifyingDuration: 1, lightQualifyingDuration: 0), "Reconnect preserves earned progress in memory")
         try expectEqual(reconnecting.sensorFailed(.reconnectExhausted, generation: generation), .showFailure, "Exhaustion exposes explicit failure actions")
         try expectEqual(reconnecting.state, .failed(failure: .reconnectExhausted, qualifyingDuration: 1), "Failure preserves truthful progress only until terminal fallback")
+    }
+
+    static func testExerciseSessionPauseAndResume() throws {
+        var machine = ExerciseSessionStateMachine()
+        let alertID = UUID()
+        let originalGeneration = machine.beginPreflight(alertID: alertID, snoozeCount: 3)
+        machine.sensorReady(bpm: 85, generation: originalGeneration)
+        try expectEqual(
+            machine.startExercise(
+                targetBPM: 100,
+                requiredDuration: 5,
+                lightTargetBPM: 75,
+                lightRequiredDuration: 10,
+                isStillEligible: true,
+                generation: originalGeneration
+            ),
+            true,
+            "The session starts before it can be paused"
+        )
+        _ = machine.record(bpm: 85, at: 0, generation: originalGeneration)
+        _ = machine.record(bpm: 85, at: 1, generation: originalGeneration)
+
+        try expectEqual(machine.pauseForSessionLimit(), true, "The active session pauses at its duration limit")
+        try expectEqual(
+            machine.state,
+            .paused(qualifyingDuration: 0, lightQualifyingDuration: 1),
+            "Pausing preserves both progress totals"
+        )
+        try expectEqual(
+            machine.record(bpm: 120, at: 2, generation: originalGeneration),
+            .none,
+            "Samples from the disconnected transport cannot credit a paused session"
+        )
+
+        guard let resumeGeneration = machine.beginResumePreflight() else {
+            throw TestFailure(description: "A paused session should begin resume preflight")
+        }
+        machine.sensorReady(bpm: 85, generation: resumeGeneration)
+        try expectEqual(
+            machine.resumeExercise(bpm: 85, generation: resumeGeneration),
+            true,
+            "A fresh WHOOP sample resumes the saved session"
+        )
+        try expectEqual(
+            machine.state,
+            .exercising(bpm: 85, qualifyingDuration: 0, lightQualifyingDuration: 1),
+            "Resume restores the saved totals"
+        )
+
+        let firstResumed = machine.record(bpm: 85, at: 100, generation: resumeGeneration)
+        guard case .progress(let firstUpdate) = firstResumed else {
+            throw TestFailure(description: "The resumed session should accept a fresh baseline sample")
+        }
+        try expectEqual(firstUpdate.lightQualifyingDuration, 1, "Paused time is never credited on the first resumed sample")
+
+        let secondResumed = machine.record(bpm: 85, at: 101, generation: resumeGeneration)
+        guard case .progress(let secondUpdate) = secondResumed else {
+            throw TestFailure(description: "The resumed session should continue accumulating")
+        }
+        try expectEqual(secondUpdate.lightQualifyingDuration, 2, "Fresh resumed samples continue from saved progress")
+        try expectEqual(machine.alertID, alertID, "Pause and resume preserve the original due alert")
+        try expectEqual(machine.originalSnoozeCount, 3, "Pause and resume preserve snooze escalation")
+
+        var failedAtLimit = machine
+        try expectEqual(
+            failedAtLimit.sensorFailed(.reconnectExhausted, generation: resumeGeneration),
+            .showFailure,
+            "A WHOOP failure exposes recovery actions before the limit"
+        )
+        var retryingAtLimit = failedAtLimit
+        try expectEqual(failedAtLimit.pauseForSessionLimit(), true, "The session limit supersedes the WHOOP failure modal")
+        try expectEqual(
+            failedAtLimit.state,
+            .paused(qualifyingDuration: 0, lightQualifyingDuration: 2),
+            "Failure-state expiry preserves progress"
+        )
+
+        guard retryingAtLimit.beginResumePreflight() != nil else {
+            throw TestFailure(description: "Failure recovery should retain progress for preflight")
+        }
+        try expectEqual(retryingAtLimit.pauseForSessionLimit(), true, "The original limit can fire during retry preflight")
+        try expectEqual(
+            retryingAtLimit.state,
+            .paused(qualifyingDuration: 0, lightQualifyingDuration: 2),
+            "Retry-state expiry cannot lose the session-limit modal"
+        )
     }
 
     static func testExerciseCompletionRecovery() throws {

@@ -525,7 +525,8 @@ test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
     assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
     assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
     assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
-    assertTrue(source.contains("withTimeInterval: configuration.sessionTimeout"), "The exercise timeout should follow the snapshotted cumulative target")
+    assertTrue(whoopSource.contains("sessionDurationLimit: TimeInterval = 15 * 60"), "An exercise session should pause after 15 minutes")
+    assertTrue(source.contains("pauseExerciseForSessionLimit()"), "Reaching the limit should pause rather than discard the session")
     assertTrue(source.contains("exerciseCompletionJournal.save(entry)"), "Success should write its recovery journal first")
     assertTrue(source.contains("exerciseLedger.ensureCompletedBout"), "Success and launch recovery should apply idempotent credit")
     assertTrue(source.contains("reconcileExerciseCompletionIfNeeded()"), "Launch should reconcile interrupted success before restoring UI")
@@ -588,6 +589,16 @@ test("Exercise breaks use a two-minute start countdown with an immediate action"
     assertTrue(source.contains("title: \"Start exercise now\""), "The compact countdown should allow exercise to start immediately")
     assertTrue(source.contains("if phase == .exerciseCountdown"), "The timer tick should handle exercise countdown expiry")
     assertTrue(source.contains("startExerciseAfterCountdown()"), "Expiry and the immediate action should share one exercise start path")
+}
+
+test("Exercise session limit offers resume, reset and lock actions") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("Exercise session paused because 15 minutes have passed"), "The paused modal should explain why exercise stopped")
+    assertTrue(source.contains("title: \"Resume exercise\""), "The paused modal should offer to resume with saved progress")
+    assertTrue(source.contains("Button(\"Start new work session\")"), "The paused modal should offer a fresh work cycle")
+    assertTrue(source.contains("Button(\"Lock screen\")"), "The paused modal should offer to lock the Mac")
+    assertTrue(source.contains("exerciseSession.beginResumePreflight()"), "Resume should reconnect without discarding progress")
+    assertTrue(source.contains("if shouldRestartSessionLimit"), "Only an explicit post-limit resume should start a new 15-minute interval")
 }
 
 test("Final extension clears the stale exercise action") {
