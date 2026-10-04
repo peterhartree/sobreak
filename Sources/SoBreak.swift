@@ -828,22 +828,34 @@ final class RuntimeState: ObservableObject {
 
 // MARK: - Power Assertion Checker
 
+enum MediaActivity {
+    case none
+    /// Video or other playback holding the display awake.
+    case media
+    /// Microphone, camera or WebRTC in use — a call, even in a background tab.
+    case call
+}
+
 class MediaDetector {
-    /// Returns true if any process (other than ourselves) holds a display-sleep power assertion,
-    /// which typically indicates video playback or a video call is active.
     static func isMediaActive() -> Bool {
-        let (active, details) = checkAssertions()
-        NSLog("[SoBreak] Media check: active=\(active)\(details.isEmpty ? "" : " — \(details)")")
-        return active
+        currentActivity() != .none
     }
 
-    /// Check assertions and return (isActive, description of what was found)
-    static func checkAssertions() -> (Bool, String) {
+    static func currentActivity() -> MediaActivity {
+        let (activity, details) = checkAssertions()
+        NSLog("[SoBreak] Media check: activity=\(activity)\(details.isEmpty ? "" : " — \(details)")")
+        return activity
+    }
+
+    /// Scan power assertions held by other processes. Display-sleep assertions indicate
+    /// visible video playback. Calls are detected separately because browsers drop the
+    /// display-sleep assertion when the call's tab is in the background.
+    static func checkAssertions() -> (MediaActivity, String) {
         var assertions: Unmanaged<CFDictionary>?
         let result = IOPMCopyAssertionsByProcess(&assertions)
         guard result == kIOReturnSuccess,
               let cfDict = assertions?.takeRetainedValue() else {
-            return (false, "IOPMCopyAssertionsByProcess failed")
+            return (.none, "IOPMCopyAssertionsByProcess failed")
         }
 
         let mediaTypes: Set<String> = [
@@ -852,7 +864,8 @@ class MediaDetector {
         ]
 
         let selfPID = Int(ProcessInfo.processInfo.processIdentifier)
-        var found: [(pid: Int, type: String, name: String)] = []
+        var media: [String] = []
+        var calls: [String] = []
 
         // IOPMCopyAssertionsByProcess returns {pid_number: [assertion_dict]}
         let dict = cfDict as NSDictionary
@@ -862,20 +875,28 @@ class MediaDetector {
                   let assertionList = value as? [[String: Any]] else { continue }
 
             for assertion in assertionList {
-                if let type = assertion["AssertionType"] as? String ?? assertion["AssertType"] as? String,
-                   mediaTypes.contains(type) {
-                    let name = assertion["Process Name"] as? String ?? "pid:\(pid)"
-                    found.append((pid: pid, type: type, name: name))
+                let processName = assertion["Process Name"] as? String ?? "pid:\(pid)"
+                let assertName = assertion["AssertName"] as? String ?? ""
+                let resources = assertion["ResourcesUsed"] as? [String] ?? []
+                let onBehalfOf = (assertion["AssertionOnBehalfOfPID"] as? NSNumber)?.intValue
+
+                if resources.contains("audio-in"), onBehalfOf != selfPID {
+                    calls.append("microphone(\(onBehalfOf.map(String.init) ?? "?"))")
+                } else if processName == "cameracaptured" {
+                    calls.append("camera")
+                } else if assertName == "WebRTC has active PeerConnections" {
+                    calls.append("\(processName)(\(pid)):WebRTC")
+                } else if let type = assertion["AssertionType"] as? String ?? assertion["AssertType"] as? String,
+                          mediaTypes.contains(type) {
+                    media.append("\(processName)(\(pid)):\(type)")
                 }
             }
         }
 
-        if found.isEmpty {
-            return (false, "no display-sleep assertions held")
-        }
-
-        let details = found.map { "\($0.name)(\($0.pid)):\($0.type)" }.joined(separator: ", ")
-        return (true, details)
+        let details = (calls + media).joined(separator: ", ")
+        if !calls.isEmpty { return (.call, details) }
+        if !media.isEmpty { return (.media, details) }
+        return (.none, "no media or call assertions held")
     }
 }
 
@@ -3222,14 +3243,17 @@ class SoBreakController: NSObject {
             return
         }
 
+        let activity = MediaDetector.currentActivity()
+
         // Media can defer a due break for only so long — then it fires anyway.
-        if let since = alertPendingSince, Date().timeIntervalSince(since) >= Config.maxMediaDeferral {
+        // Calls are never interrupted.
+        if activity != .call, let since = alertPendingSince, Date().timeIntervalSince(since) >= Config.maxMediaDeferral {
             NSLog("[SoBreak] Media deferral cap reached — showing alert anyway")
             showBreakAlert()
             return
         }
 
-        if MediaDetector.isMediaActive() {
+        if activity != .none {
             if mediaHoldoffEndedAt != nil {
                 NSLog("[SoBreak] Media active again — restarting post-media delay")
             }

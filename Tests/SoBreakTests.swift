@@ -327,6 +327,14 @@ test("Media deferral and sound are configurable") {
     assertTrue(source.contains("if settings.soundEnabled"), "Toast sound should use settings")
 }
 
+test("Background-tab calls defer reminders without a cap") {
+    let source = sourceFileContents()
+    assertTrue(source.contains("resources.contains(\"audio-in\")"), "Microphone use should count as a call")
+    assertTrue(source.contains("processName == \"cameracaptured\""), "Camera use should count as a call")
+    assertTrue(source.contains("\"WebRTC has active PeerConnections\""), "Browser WebRTC calls should count as a call")
+    assertTrue(source.contains("if activity != .call, let since = alertPendingSince"), "The media deferral cap should not interrupt calls")
+}
+
 // MARK: - Lock Screen Tests
 
 test("Lock now uses an immediate lock mechanism before display sleep fallback") {
