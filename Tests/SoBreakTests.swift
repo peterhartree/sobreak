@@ -330,6 +330,7 @@ test("Media deferral and sound are configurable") {
 test("Background-tab calls defer reminders without a cap") {
     let source = sourceFileContents()
     assertTrue(source.contains("resources.contains(\"audio-in\")"), "Microphone use should count as a call")
+    assertTrue(source.contains("ignoredMicrophoneApps = [\"/Wispr Flow.app/\"]"), "Wispr Flow dictation should not count as a call")
     assertTrue(source.contains("processName == \"cameracaptured\""), "Camera use should count as a call")
     assertTrue(source.contains("\"WebRTC has active PeerConnections\""), "Browser WebRTC calls should count as a call")
     assertTrue(source.contains("if activity != .call, let since = alertPendingSince"), "The media deferral cap should not interrupt calls")

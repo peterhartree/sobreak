@@ -880,8 +880,12 @@ class MediaDetector {
                 let resources = assertion["ResourcesUsed"] as? [String] ?? []
                 let onBehalfOf = (assertion["AssertionOnBehalfOfPID"] as? NSNumber)?.intValue
 
-                if resources.contains("audio-in"), onBehalfOf != selfPID {
-                    calls.append("microphone(\(onBehalfOf.map(String.init) ?? "?"))")
+                if resources.contains("audio-in") {
+                    let clientPath = onBehalfOf.flatMap(executablePath(pid:))
+                    if onBehalfOf != selfPID, !isIgnoredMicrophoneClient(clientPath) {
+                        let client = clientPath.map { ($0 as NSString).lastPathComponent } ?? "?"
+                        calls.append("microphone(\(client))")
+                    }
                 } else if processName == "cameracaptured" {
                     calls.append("camera")
                 } else if assertName == "WebRTC has active PeerConnections" {
@@ -897,6 +901,20 @@ class MediaDetector {
         if !calls.isEmpty { return (.call, details) }
         if !media.isEmpty { return (.media, details) }
         return (.none, "no media or call assertions held")
+    }
+
+    /// Dictation apps open the microphone only while dictating, which is not a call.
+    private static let ignoredMicrophoneApps = ["/Wispr Flow.app/"]
+
+    private static func isIgnoredMicrophoneClient(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return ignoredMicrophoneApps.contains { path.contains($0) }
+    }
+
+    private static func executablePath(pid: Int) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)  // PROC_PIDPATHINFO_MAXSIZE
+        guard proc_pidpath(Int32(pid), &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
     }
 }
 
