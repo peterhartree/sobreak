@@ -2433,7 +2433,11 @@ class SoBreakController: NSObject {
     private var homeNetworkCancellable: AnyCancellable?
     private var dimWindows: [NSWindow] = []
 
-    private var phase: AppPhase = .idle
+    private var phase: AppPhase = .idle {
+        didSet { if phase != .graceCountdown { nagHeldForCall = false } }
+    }
+    /// The wrap-up countdown ran out during a call; the nag waits for the call to end.
+    private var nagHeldForCall = false
     private var exerciseSession = ExerciseSessionStateMachine()
     private var exerciseSessionGeneration: Int?
     private var exerciseSessionLimitTimer: Timer?
@@ -2819,6 +2823,17 @@ class SoBreakController: NSObject {
                 attributes: [.foregroundColor: Palette.vividPurple, .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)]
             )
             updateStatusMenuItem("Exercise starts — \(remaining)s")
+
+        case .graceCountdown where nagHeldForCall:
+            button.attributedTitle = NSAttributedString(
+                string: "●",
+                attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.systemFont(ofSize: 14, weight: .bold)]
+            )
+            if let remaining = deferredAlertDelayRemainingSeconds() {
+                updateStatusMenuItem(remaining > 0 ? "Break overdue (showing in \(formatShortDuration(remaining)))" : "Break overdue (showing soon)")
+            } else {
+                updateStatusMenuItem("Break overdue (call active)")
+            }
 
         case .graceCountdown:
             let remaining = graceRemainingSeconds()
@@ -3217,7 +3232,7 @@ class SoBreakController: NSObject {
         if phase == .graceCountdown {
             let remaining = graceRemainingSeconds()
             overlayController.countdownText = formatCountdown(remaining)
-            if remaining <= 0 {
+            if remaining <= 0, !nagHeldForCall {
                 showNag()
             }
         }
@@ -3254,6 +3269,10 @@ class SoBreakController: NSObject {
     }
 
     private func checkAssertions() {
+        if phase == .nagging || nagHeldForCall {
+            checkCallDuringNag()
+            return
+        }
         guard phase == .alertPending else { return }
 
         guard settings.mediaDeferralEnabled else {
@@ -3289,6 +3308,46 @@ class SoBreakController: NSObject {
             mediaHoldoffEndedAt = now
             NSLog("[SoBreak] Media no longer active — waiting \(Int(settings.mediaHoldoffReleaseDelay))s before showing deferred alert")
         }
+    }
+
+    /// Calls are never interrupted: a nag that comes due, or is showing, when a call is
+    /// active waits for the call to end, then for the post-media delay.
+    private func checkCallDuringNag() {
+        let onCall = settings.mediaDeferralEnabled && MediaDetector.currentActivity() == .call
+
+        if phase == .nagging {
+            if onCall { holdNagForCall() }
+            return
+        }
+
+        if onCall {
+            if mediaHoldoffEndedAt != nil {
+                NSLog("[SoBreak] Call active again — restarting post-call delay")
+            }
+            mediaHoldoffEndedAt = nil
+            return
+        }
+
+        if let remaining = deferredAlertDelayRemainingSeconds() {
+            if remaining <= 0 {
+                NSLog("[SoBreak] Post-call delay finished — showing held nag")
+                showNag()
+            }
+        } else {
+            mediaHoldoffEndedAt = Date()
+            NSLog("[SoBreak] Call ended — waiting \(Int(settings.mediaHoldoffReleaseDelay))s before showing held nag")
+        }
+    }
+
+    private func holdNagForCall() {
+        NSLog("[SoBreak] Call active — holding nag until it ends")
+        phase = .graceCountdown
+        nagHeldForCall = true
+        mediaHoldoffEndedAt = nil
+        overlayController.dismiss()
+        hideDim()
+        updateMenuBarDisplay()
+        persistState()
     }
 
     // MARK: - Break Alert
@@ -4444,8 +4503,13 @@ class SoBreakController: NSObject {
     }
 
     private func showNag(playSound: Bool) {
+        if settings.mediaDeferralEnabled && MediaDetector.currentActivity() == .call {
+            holdNagForCall()
+            return
+        }
         NSLog("[SoBreak] Grace period expired — showing nag")
         phase = .nagging
+        mediaHoldoffEndedAt = nil
 
         let dogeEnum = DogeImage.forNag
         overlayController.dogeImageEnum = dogeEnum
