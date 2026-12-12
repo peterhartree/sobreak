@@ -338,6 +338,16 @@ struct PersistedState {
         return gap >= lockResetThreshold ? .fresh : .resume(shiftWorkStartBy: 0)
     }
 
+    /// Snooze escalation that survives an unlock. A lock shorter than the reset
+    /// threshold is not a break, so the snooze count must carry over; otherwise
+    /// lock/unlock would restore the first, longest snooze. A pending snooze
+    /// deadline shifts by the locked time, as the work clock does.
+    static func snoozeAfterUnlock(lockDuration: TimeInterval, lockResetThreshold: TimeInterval,
+                                  snoozeCount: Int, snoozeUntil: Date?) -> (count: Int, until: Date?) {
+        guard lockDuration < lockResetThreshold else { return (0, nil) }
+        return (snoozeCount, snoozeUntil.map { $0.addingTimeInterval(max(0, lockDuration)) })
+    }
+
     static func load(from defaults: UserDefaults = .standard) -> PersistedState {
         var state = PersistedState()
         state.workStartTime = date(defaults, Keys.workStartTime)
@@ -2596,6 +2606,8 @@ class SoBreakController: NSObject {
 
         if case .waitForUnlock(let lockStart) = decision {
             workStartTime = saved.workStartTime
+            snoozeCount = saved.snoozeCount
+            snoozeUntil = saved.snoozeUntil
             activeWorkDuration = saved.activeWorkDuration
             activeAmberLeadTime = saved.activeAmberLeadTime
             pomodoroStartTime = saved.pomodoroStart
@@ -3023,6 +3035,12 @@ class SoBreakController: NSObject {
             // Unknown lock duration must preserve the counter, never reset it.
             let lockDuration = self.lockedAt.map { Date().timeIntervalSince($0) } ?? 0
             self.lockedAt = nil
+            let snooze = PersistedState.snoozeAfterUnlock(
+                lockDuration: lockDuration,
+                lockResetThreshold: settings.lockResetThreshold,
+                snoozeCount: self.snoozeCount,
+                snoozeUntil: self.snoozeUntil
+            )
 
             if lockDuration >= settings.lockResetThreshold {
                 NSLog("[SoBreak] Locked for \(Int(lockDuration))s — resetting break counter")
@@ -3034,7 +3052,7 @@ class SoBreakController: NSObject {
                 NSLog("[SoBreak] Locked for \(Int(lockDuration))s — preserving break counter")
                 self.workStartTime = start.addingTimeInterval(lockDuration)
             }
-            self.startWorking()
+            self.startWorking(snoozeCount: snooze.count, snoozeUntil: snooze.until)
         }
     }
 
@@ -3068,9 +3086,8 @@ class SoBreakController: NSObject {
             self.overlayController.dismiss()
             self.hideDim()
             self.phase = .idle
-            // Preserve workStartTime so a quick unlock (< configured threshold) resumes the counter.
-            self.snoozeCount = 0
-            self.snoozeUntil = nil
+            // Preserve workStartTime and the snooze escalation so a quick unlock
+            // (< configured threshold) resumes both; the unlock handler resets them otherwise.
             self.mediaHoldoffEndedAt = nil
             self.graceStartTime = nil
             self.customWorkDuration = nil
@@ -3171,7 +3188,7 @@ class SoBreakController: NSObject {
 
     // MARK: - Core Logic
 
-    private func startWorking() {
+    private func startWorking(snoozeCount carriedSnoozeCount: Int = 0, snoozeUntil carriedSnoozeUntil: Date? = nil) {
         cancelExerciseOpportunity(reason: .normalBreak)
         cancelAllTimers()
         hideDim()
@@ -3180,8 +3197,8 @@ class SoBreakController: NSObject {
         restoreExerciseAlertAfterWake = false
         phase = .working
         workStartTime = workStartTime ?? Date()
-        snoozeCount = 0
-        snoozeUntil = nil
+        snoozeCount = carriedSnoozeCount
+        snoozeUntil = carriedSnoozeUntil
         mediaHoldoffEndedAt = nil
         // alertPendingSince deliberately survives: a short lock/unlock or relaunch
         // must not restart the media-deferral cap window.

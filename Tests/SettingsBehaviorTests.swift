@@ -98,6 +98,7 @@ struct SettingsBehaviorTestRunner {
             ("launch decision resets after long dead gap", testLaunchDecisionLongGap),
             ("launch decision handles locked-at-death cases", testLaunchDecisionLocked),
             ("launch decision waits out a currently locked screen", testLaunchDecisionWhileScreenLocked),
+            ("a short lock keeps the snooze escalation", testSnoozeSurvivesShortLock),
             ("launch decision resets on missing or bad state", testLaunchDecisionBadState),
             ("challenge prompt draws distinct known words", testChallengePrompt),
         ]
@@ -1135,6 +1136,24 @@ struct SettingsBehaviorTestRunner {
             lockResetThreshold: 300
         )
         try expectEqual(decision, .fresh, "Dead ≥ threshold counts as a break")
+    }
+
+    static func testSnoozeSurvivesShortLock() throws {
+        let now = Date()
+        let short = PersistedState.snoozeAfterUnlock(
+            lockDuration: 60, lockResetThreshold: 300, snoozeCount: 3, snoozeUntil: now)
+        try expectEqual(short.count, 3, "A lock under the threshold keeps the snooze count")
+        try expectEqual(short.until, now.addingTimeInterval(60), "A pending snooze shifts by the locked time")
+
+        let unknown = PersistedState.snoozeAfterUnlock(
+            lockDuration: 0, lockResetThreshold: 300, snoozeCount: 2, snoozeUntil: nil)
+        try expectEqual(unknown.count, 2, "An unknown lock duration keeps the snooze count")
+        try expectEqual(unknown.until, nil, "No pending snooze stays none")
+
+        let long = PersistedState.snoozeAfterUnlock(
+            lockDuration: 300, lockResetThreshold: 300, snoozeCount: 3, snoozeUntil: now)
+        try expectEqual(long.count, 0, "A lock at the threshold is a break and resets the count")
+        try expectEqual(long.until, nil, "A break clears any pending snooze")
     }
 
     static func testLaunchDecisionWhileScreenLocked() throws {
