@@ -139,7 +139,8 @@ struct SettingsBehaviorTestRunner {
         try expectClose(settings.amberLeadTime, 300, "Default amber lead")
         try expectClose(settings.snoozeDuration, 600, "Default first snooze")
         try expectClose(settings.shortSnoozeDuration, 300, "Default second snooze")
-        try expectClose(settings.persistentSnoozeDuration, 120, "Default later snooze")
+        try expectClose(settings.thirdSnoozeDuration, 180, "Default third snooze")
+        try expectClose(settings.persistentSnoozeDuration, 60, "Default later snooze")
         try expectEqual(settings.mediaDeferralEnabled, true, "Media deferral default")
         try expectEqual(settings.soundEnabled, true, "Sound default")
     }

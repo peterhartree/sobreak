@@ -306,6 +306,7 @@ test("Snooze durations are settings-backed") {
     assertTrue(source.contains("private func snoozeDuration(forSnoozeNumber number: Int) -> TimeInterval"), "Snooze duration selection should be centralised")
     assertTrue(source.contains("case 1: return settings.snoozeDuration"), "First snooze should use configured duration")
     assertTrue(source.contains("case 2: return settings.shortSnoozeDuration"), "Second snooze should use configured duration")
+    assertTrue(source.contains("case 3: return settings.thirdSnoozeDuration"), "Third snooze should use configured duration")
     assertTrue(source.contains("default: return settings.persistentSnoozeDuration"), "Later snoozes should use configured duration")
     assertTrue(source.contains("pendingSnoozeDuration = snapshot.pendingSnoozeDuration"), "Visible snooze labels should use the stable due-alert snapshot")
     assertTrue(source.contains("let duration = pendingSnoozeDuration ?? snoozeDuration(forSnoozeNumber: snoozeCount)"), "Snooze action should use the same snapshotted duration")

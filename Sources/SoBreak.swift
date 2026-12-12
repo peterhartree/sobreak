@@ -13,7 +13,8 @@ struct Config {
     static let amberLeadTime: TimeInterval = 2           // amber for the final 2s
     static let snoozeDuration: TimeInterval = 600        // 10 minutes (first snooze)
     static let shortSnoozeDuration: TimeInterval = 300   // 5 minutes (second snooze)
-    static let persistentSnoozeDuration: TimeInterval = 120  // 2 minutes (third+ snooze)
+    static let thirdSnoozeDuration: TimeInterval = 180       // 3 minutes (third snooze)
+    static let persistentSnoozeDuration: TimeInterval = 60   // 1 minute (fourth+ snooze)
     static let gracePeriod: TimeInterval = 120           // 2 minutes
     static let nagAfter: TimeInterval = 300              // 5 minutes
     static let finalExtension: TimeInterval = 60         // 1 more minute
@@ -22,7 +23,8 @@ struct Config {
     static let amberLeadTime: TimeInterval = 300         // final 5 minutes
     static let snoozeDuration: TimeInterval = 600        // 10 minutes (first snooze)
     static let shortSnoozeDuration: TimeInterval = 300   // 5 minutes (second snooze)
-    static let persistentSnoozeDuration: TimeInterval = 120  // 2 minutes (third+ snooze)
+    static let thirdSnoozeDuration: TimeInterval = 180       // 3 minutes (third snooze)
+    static let persistentSnoozeDuration: TimeInterval = 60   // 1 minute (fourth+ snooze)
     static let gracePeriod: TimeInterval = 120           // 2 minutes
     static let nagAfter: TimeInterval = 300              // 5 minutes
     static let finalExtension: TimeInterval = 60         // 1 more minute
@@ -58,6 +60,7 @@ final class AppSettings: ObservableObject {
         static let amberLeadMinutes = prefix + "settings.amberLeadMinutes"
         static let firstSnoozeMinutes = prefix + "settings.firstSnoozeMinutes"
         static let secondSnoozeMinutes = prefix + "settings.secondSnoozeMinutes"
+        static let thirdSnoozeMinutes = prefix + "settings.thirdSnoozeMinutes"
         static let laterSnoozeMinutes = prefix + "settings.laterSnoozeMinutes"
         static let wrapUpMinutes = prefix + "settings.wrapUpMinutes"
         static let finalExtensionMinutes = prefix + "settings.finalExtensionMinutes"
@@ -86,6 +89,7 @@ final class AppSettings: ObservableObject {
     @Published var amberLeadMinutes: Double { didSet { save(Keys.amberLeadMinutes, amberLeadMinutes) } }
     @Published var firstSnoozeMinutes: Double { didSet { save(Keys.firstSnoozeMinutes, firstSnoozeMinutes) } }
     @Published var secondSnoozeMinutes: Double { didSet { save(Keys.secondSnoozeMinutes, secondSnoozeMinutes) } }
+    @Published var thirdSnoozeMinutes: Double { didSet { save(Keys.thirdSnoozeMinutes, thirdSnoozeMinutes) } }
     @Published var laterSnoozeMinutes: Double { didSet { save(Keys.laterSnoozeMinutes, laterSnoozeMinutes) } }
     @Published var wrapUpMinutes: Double { didSet { save(Keys.wrapUpMinutes, wrapUpMinutes) } }
     @Published var finalExtensionMinutes: Double { didSet { save(Keys.finalExtensionMinutes, finalExtensionMinutes) } }
@@ -112,6 +116,7 @@ final class AppSettings: ObservableObject {
         amberLeadMinutes = Self.double(defaults, Keys.amberLeadMinutes, Config.amberLeadTime / 60, 0...30)
         firstSnoozeMinutes = Self.double(defaults, Keys.firstSnoozeMinutes, Config.snoozeDuration / 60, 1...60)
         secondSnoozeMinutes = Self.double(defaults, Keys.secondSnoozeMinutes, Config.shortSnoozeDuration / 60, 1...60)
+        thirdSnoozeMinutes = Self.double(defaults, Keys.thirdSnoozeMinutes, Config.thirdSnoozeDuration / 60, 1...60)
         laterSnoozeMinutes = Self.double(defaults, Keys.laterSnoozeMinutes, Config.persistentSnoozeDuration / 60, 1...30)
         wrapUpMinutes = Self.double(defaults, Keys.wrapUpMinutes, Config.gracePeriod / 60, 1...15)
         finalExtensionMinutes = Self.double(defaults, Keys.finalExtensionMinutes, Config.finalExtension / 60, 1...10)
@@ -139,6 +144,7 @@ final class AppSettings: ObservableObject {
     var amberLeadTime: TimeInterval { min(minutesToSeconds(amberLeadMinutes, minimum: 0), max(0, workDuration - 1)) }
     var snoozeDuration: TimeInterval { minutesToSeconds(firstSnoozeMinutes, minimum: 1) }
     var shortSnoozeDuration: TimeInterval { minutesToSeconds(secondSnoozeMinutes, minimum: 1) }
+    var thirdSnoozeDuration: TimeInterval { minutesToSeconds(thirdSnoozeMinutes, minimum: 1) }
     var persistentSnoozeDuration: TimeInterval { minutesToSeconds(laterSnoozeMinutes, minimum: 1) }
     var gracePeriod: TimeInterval { minutesToSeconds(wrapUpMinutes, minimum: 1) }
     var finalExtension: TimeInterval { minutesToSeconds(finalExtensionMinutes, minimum: 1) }
@@ -166,6 +172,7 @@ final class AppSettings: ObservableObject {
         amberLeadMinutes = Config.amberLeadTime / 60
         firstSnoozeMinutes = Config.snoozeDuration / 60
         secondSnoozeMinutes = Config.shortSnoozeDuration / 60
+        thirdSnoozeMinutes = Config.thirdSnoozeDuration / 60
         laterSnoozeMinutes = Config.persistentSnoozeDuration / 60
         wrapUpMinutes = Config.gracePeriod / 60
         finalExtensionMinutes = Config.finalExtension / 60
@@ -462,6 +469,7 @@ struct SettingsSnapshot: Equatable {
     var amberLeadMinutes: Double
     var firstSnoozeMinutes: Double
     var secondSnoozeMinutes: Double
+    var thirdSnoozeMinutes: Double
     var laterSnoozeMinutes: Double
     var wrapUpMinutes: Double
     var finalExtensionMinutes: Double
@@ -487,6 +495,7 @@ struct SettingsSnapshot: Equatable {
         amberLeadMinutes = settings.amberLeadMinutes
         firstSnoozeMinutes = settings.firstSnoozeMinutes
         secondSnoozeMinutes = settings.secondSnoozeMinutes
+        thirdSnoozeMinutes = settings.thirdSnoozeMinutes
         laterSnoozeMinutes = settings.laterSnoozeMinutes
         wrapUpMinutes = settings.wrapUpMinutes
         finalExtensionMinutes = settings.finalExtensionMinutes
@@ -513,6 +522,7 @@ struct SettingsSnapshot: Equatable {
         amberLeadMinutes = Config.amberLeadTime / 60
         firstSnoozeMinutes = Config.snoozeDuration / 60
         secondSnoozeMinutes = Config.shortSnoozeDuration / 60
+        thirdSnoozeMinutes = Config.thirdSnoozeDuration / 60
         laterSnoozeMinutes = Config.persistentSnoozeDuration / 60
         wrapUpMinutes = Config.gracePeriod / 60
         finalExtensionMinutes = Config.finalExtension / 60
@@ -541,6 +551,7 @@ struct SettingsSnapshot: Equatable {
         settings.amberLeadMinutes = amberLeadMinutes
         settings.firstSnoozeMinutes = firstSnoozeMinutes
         settings.secondSnoozeMinutes = secondSnoozeMinutes
+        settings.thirdSnoozeMinutes = thirdSnoozeMinutes
         settings.laterSnoozeMinutes = laterSnoozeMinutes
         settings.wrapUpMinutes = wrapUpMinutes
         settings.finalExtensionMinutes = finalExtensionMinutes
@@ -590,6 +601,7 @@ enum SettingsGate {
         Rule(label: "Break reminder after", increaseWeakens: true, unit: "min", value: { $0.workDurationMinutes }),
         Rule(label: "First snooze", increaseWeakens: true, unit: "min", value: { $0.firstSnoozeMinutes }),
         Rule(label: "Second snooze", increaseWeakens: true, unit: "min", value: { $0.secondSnoozeMinutes }),
+        Rule(label: "Third snooze", increaseWeakens: true, unit: "min", value: { $0.thirdSnoozeMinutes }),
         Rule(label: "Later snoozes", increaseWeakens: true, unit: "min", value: { $0.laterSnoozeMinutes }),
         Rule(label: "Wrap-up countdown", increaseWeakens: true, unit: "min", value: { $0.wrapUpMinutes }),
         Rule(label: "Extra time button", increaseWeakens: true, unit: "min", value: { $0.finalExtensionMinutes }),
@@ -2026,6 +2038,7 @@ struct SettingsView: View {
                     SettingsSection(title: "Snooze") {
                         MinutesStepper(title: "First snooze", value: $draft.firstSnoozeMinutes, range: 1...60, step: 1)
                         MinutesStepper(title: "Second snooze", value: $draft.secondSnoozeMinutes, range: 1...60, step: 1)
+                        MinutesStepper(title: "Third snooze", value: $draft.thirdSnoozeMinutes, range: 1...60, step: 1)
                         MinutesStepper(title: "Later snoozes", value: $draft.laterSnoozeMinutes, range: 1...30, step: 1)
                         SecondsStepper(title: "First snooze unlock delay", value: $draft.firstSnoozeConfirmationSeconds, range: 0...30, step: 1)
                         SecondsStepper(title: "Later snooze unlock delay", value: $draft.repeatedSnoozeConfirmationSeconds, range: 0...30, step: 1)
@@ -3144,6 +3157,7 @@ class SoBreakController: NSObject {
         switch number {
         case 1: return settings.snoozeDuration
         case 2: return settings.shortSnoozeDuration
+        case 3: return settings.thirdSnoozeDuration
         default: return settings.persistentSnoozeDuration
         }
     }
