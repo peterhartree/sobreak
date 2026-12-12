@@ -460,29 +460,16 @@ test("Source file exists") {
     )
 }
 
-test("WHOOP exercise domain source is registered without UI dependencies") {
-    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
-    let buildSource = projectFileContents("build.sh")
-    assertTrue(!whoopSource.isEmpty, "WhoopExercise.swift should exist")
-    assertTrue(whoopSource.contains("struct ExerciseConfiguration"), "WHOOP source should own pure exercise configuration")
-    assertTrue(whoopSource.contains("final class ExerciseDailyLedger"), "WHOOP source should own the independent daily ledger")
-    assertTrue(whoopSource.contains("struct ExerciseProgressAccumulator"), "WHOOP source should own monotonic progress")
-    for forbiddenDependency in ["AppSettings", "AppPhase", "OverlayWindowController", "SwiftUI"] {
-        assertTrue(!whoopSource.contains(forbiddenDependency), "WhoopExercise.swift must not depend on \(forbiddenDependency)")
-    }
-    assertTrue(buildSource.contains("Sources/WhoopExercise.swift"), "Release and debug builds should compile WhoopExercise.swift")
-    assertTrue(buildSource.contains("Sources/SoBreak.swift"), "Build should continue compiling SoBreak.swift")
-}
-
-test("U2 privacy keys and macOS 13 framework target are packaged") {
+test("The app targets macOS 13 and requests no exercise permissions") {
     let plistSource = projectFileContents("Info.plist")
     let buildSource = projectFileContents("build.sh")
-    assertTrue(plistSource.contains("NSBluetoothAlwaysUsageDescription"), "The app should explain Bluetooth use")
-    assertTrue(plistSource.contains("NSLocationUsageDescription"), "The app should include the macOS Location purpose key")
-    assertTrue(plistSource.contains("NSLocationWhenInUseUsageDescription"), "The app should explain foreground Location use")
-    for framework in ["CoreBluetooth", "CoreWLAN", "CoreLocation"] {
-        assertTrue(buildSource.contains("-framework \(framework)"), "Build should link \(framework)")
+    for key in ["NSBluetoothAlwaysUsageDescription", "NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"] {
+        assertTrue(!plistSource.contains(key), "Info.plist should not request \(key)")
     }
+    for framework in ["CoreBluetooth", "CoreWLAN", "CoreLocation"] {
+        assertTrue(!buildSource.contains("-framework \(framework)"), "Build should not link \(framework)")
+    }
+    assertTrue(!buildSource.contains("WhoopExercise.swift"), "Build should not compile the removed exercise source")
     assertTrue(buildSource.contains("-target \"$(uname -m)-apple-macosx13.0\""), "The compiler target should explicitly remain macOS 13")
 }
 
@@ -498,177 +485,6 @@ test("completed app bundle receives a stable code signature") {
     } else {
         assertTrue(false, "Build should sign the assembled app bundle")
     }
-}
-
-test("U2 platform services stay owned by the composition root") {
-    let source = sourceFileContents()
-    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
-    assertTrue(whoopSource.contains("final class HomeNetworkService"), "WHOOP source should own current-interface SSID access")
-    assertTrue(whoopSource.contains("final class WhoopHeartRateClient"), "WHOOP source should own the bounded BLE client")
-    assertTrue(!whoopSource.contains("scanForNetworks"), "SSID access must never scan nearby networks")
-    assertTrue(source.contains("private let homeNetworkService = HomeNetworkService()"), "SoBreakController should retain the Location service")
-    assertTrue(source.contains("private let whoopHeartRateClient = WhoopHeartRateClient()"), "SoBreakController should retain the Bluetooth client")
-    assertTrue(source.contains("homeNetworkService: homeNetworkService"), "Settings should receive the retained Location service")
-    assertTrue(source.contains("whoopHeartRateClient: whoopHeartRateClient"), "Settings should receive the retained Bluetooth client")
-    assertTrue(source.contains("Button(\"Check setup\")"), "Foreground Settings should expose the permission/setup action")
-    assertTrue(source.contains("Button(\"Forget WHOOP\")"), "Settings should expose explicit unbinding")
-    assertTrue(whoopSource.contains("CBCentralManagerOptionShowPowerAlertKey: false"), "Background/preflight work must suppress system power alerts")
-    assertTrue(whoopSource.contains("CBCentralManager.authorization == .allowedAlways"), "Preflight must require an existing Bluetooth grant")
-    assertTrue(whoopSource.contains("retrievePeripherals(withIdentifiers: [boundIdentifier])"), "Preflight should retrieve only the bound identifier")
-    assertTrue(whoopSource.contains("central?.stopScan()"), "Cleanup should stop scanning")
-    assertTrue(whoopSource.contains("peripheral.setNotifyValue(false, for: characteristic)"), "Cleanup should unsubscribe")
-    assertTrue(whoopSource.contains("central?.cancelPeripheralConnection(peripheral)"), "Cleanup should cancel the local connection")
-    assertTrue(whoopSource.contains("activePeripheral == nil"), "Candidate selection should ignore discoveries after a peripheral is retained")
-    assertTrue(whoopSource.contains("stateMachine.selectCandidate("), "The client should use the one-shot candidate-selection seam")
-    assertTrue(whoopSource.contains("case .reconnectSetupFailed"), "Post-connect setup failure should enter the disconnect hand-off")
-    assertTrue(whoopSource.contains("case .reconnectDisconnectCompleted"), "The next reconnect should start only after disconnection completes")
-    assertTrue(whoopSource.components(separatedBy: "failSetupOrScheduleReconnect(").count == 5, "Service, characteristic and subscription failures should all use the reconnect hand-off")
-    assertTrue(whoopSource.contains("central.cancelPeripheralConnection(activePeripheral)"), "A connected failed attempt should be cancelled before the next reconnect")
-}
-
-test("U3 exercise lifecycle preserves enforcement and recovery boundaries") {
-    let source = sourceFileContents()
-    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
-    assertTrue(source.contains("case exercising"), "Active exercise should be an explicit app phase")
-    assertTrue(source.contains("case .alertPending, .alertShown, .exercising, .exerciseCountdown: return .alert"), "Exercise and its countdown must persist as a coarse due alert")
-    assertTrue(source.contains("case .exerciseComplete: return .exerciseComplete"), "Unacknowledged success must persist as its own phase")
-    assertTrue(source.contains("presentDueAlert(snapshot, playSound: false)"), "Fallback should restore the same alert without sound")
-    assertTrue(source.contains("NSWorkspace.willSleepNotification"), "System sleep should terminate an active session")
-    assertTrue(source.contains("NSWorkspace.didWakeNotification"), "Wake should restore the still-due alert")
-    assertTrue(whoopSource.contains("sessionDurationLimit: TimeInterval = 15 * 60"), "An exercise session should pause after 15 minutes")
-    assertTrue(source.contains("pauseExerciseForSessionLimit()"), "Reaching the limit should pause rather than discard the session")
-    assertTrue(source.contains("exerciseCompletionJournal.save(entry)"), "Success should write its recovery journal first")
-    assertTrue(source.contains("exerciseLedger.ensureCompletedBout"), "Success and launch recovery should apply idempotent credit")
-    assertTrue(source.contains("reconcileExerciseCompletionIfNeeded()"), "Launch should reconcile interrupted success before restoring UI")
-    assertTrue(whoopSource.contains("struct ExerciseSessionStateMachine"), "Lifecycle transitions should remain independently testable")
-    assertTrue(whoopSource.contains("lastAppliedBoutID"), "The atomic ledger record should retain an idempotency marker")
-    assertTrue(whoopSource.contains("case streamStale"), "A stalled active stream should enter bounded reconnect")
-}
-
-test("Exercise UI stays optional, non-blocking and dismissible") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("showStartExercise: Bool = false"), "Ordinary alerts should hide exercise by default")
-    assertTrue(source.contains("title: \"Start exercise break\""), "An eligible reminder should expose a clear exercise action")
-    assertTrue(source.contains("styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel]"), "The live panel should be closable without blocking other apps")
-    assertTrue(source.contains("Button(\"End session\")"), "Active and reconnecting sessions should expose an end action")
-    assertTrue(source.contains("Button(\"Take normal break\")"), "Sensor failure should retain the ordinary break path")
-    assertTrue(source.contains("TextField(\"Home Wi-Fi networks\""), "Settings should expose the editable home-network list")
-    assertTrue(source.contains("--show-exercise-preview"), "Debug builds should expose a deterministic exercise preview")
-}
-
-test("Break reminders offer exercise anywhere; forcing is gated on the home network") {
-    let source = sourceFileContents()
-    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
-    assertTrue(source.contains("configureExercisePromptForCurrentReminder()"), "Reminder presentation should decide exercise visibility without Bluetooth")
-    assertTrue(whoopSource.contains("static func shouldForce("), "Forcing should have a dedicated platform-independent gate")
-    assertTrue(whoopSource.contains("guard configuration.forceAtHome, let currentSSID else { return false }"), "Forcing should fail open off the home network")
-    assertTrue(source.contains("overlayController.showTakeBreak = false"), "Forcing should be able to remove the ordinary break action")
-    assertTrue(source.contains("whoopHeartRateClient.hasBinding,"), "Forcing should require a working WHOOP binding")
-    assertTrue(source.contains("private func startExerciseFromReminder()"), "Selecting the visible action should own the deferred WHOOP connection")
-    assertTrue(source.contains("let origin: ExerciseCountdownOrigin = phase == .nagging ? .nag : .dueAlert"), "Initial and escalated reminders should share the exercise entry point")
-    assertTrue(!source.contains("startPreflight: true"), "Showing a reminder should not start Bluetooth before the user opts in")
-}
-
-test("Permission failures expose the relevant macOS settings action") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("permissionSettingsButtonTitle"), "The reminder should carry an optional permission-recovery action")
-    assertTrue(source.contains("controller.onOpenPermissionSettings?()"), "The recovery button should invoke its configured settings action")
-    assertTrue(source.contains("failure.permissionSettingsDestination"), "Bluetooth failures should configure the settings action")
-    assertTrue(source.contains("openPermissionSettings(destination)"), "The action should route through the reminder hand-off")
-    assertTrue(source.contains("overlayController.dismiss()"), "The hand-off should move the reminder out of the privacy pane's way")
-    assertTrue(source.contains("NSApplication.didBecomeActiveNotification"), "Returning from System Settings should restore the reminder")
-    assertTrue(source.contains("NSWorkspace.didActivateApplicationNotification"), "Switching from System Settings to another app should also restore the reminder")
-    assertTrue(source.contains("com.apple.systempreferences"), "Activating System Settings itself should not immediately restore the blocking reminder")
-    assertTrue(source.contains("restoreAfterPermissionSettingsHandOff()"), "The activation observer should run the restoration path")
-    assertTrue(source.contains("permissionSettingsHandOffDestination = destination"), "The hand-off should remember which permission was being recovered")
-    assertTrue(source.contains("!whoopHeartRateClient.hasBluetoothPermission"), "Returning without granting Bluetooth access should keep the recovery action visible")
-}
-
-test("Exercise breaks can be started manually from the menu") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("NSMenuItem(title: \"Start Exercise Break\""), "The menu should expose a manual exercise action")
-    assertTrue(source.contains("#selector(startExerciseBreakFromMenu)"), "The manual exercise item should invoke the exercise flow")
-    assertTrue(source.contains("@objc private func startExerciseBreakFromMenu()"), "The controller should own the manual exercise entry point")
-    assertTrue(source.contains("manualExerciseRequestPending"), "Manual preflight should be tracked independently from a due alert")
-}
-
-test("Exercise breaks use a two-minute start countdown with an immediate action") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("case exerciseCountdown"), "Exercise cooldown should be distinct from the normal break grace period")
-    assertTrue(source.contains("exerciseCountdownDuration: TimeInterval = 2 * 60"), "Exercise cooldown should last two minutes")
-    assertTrue(source.contains("title: \"Start exercise now\""), "The compact countdown should allow exercise to start immediately")
-    assertTrue(source.contains("if phase == .exerciseCountdown"), "The timer tick should handle exercise countdown expiry")
-    assertTrue(source.contains("startExerciseAfterCountdown()"), "Expiry and the immediate action should share one exercise start path")
-}
-
-test("Exercise session limit offers resume, reset and lock actions") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("Exercise session paused because 15 minutes have passed"), "The paused modal should explain why exercise stopped")
-    assertTrue(source.contains("title: \"Resume exercise\""), "The paused modal should offer to resume with saved progress")
-    assertTrue(source.contains("Button(\"Start new work session\")"), "The paused modal should offer a fresh work cycle")
-    assertTrue(source.contains("Button(\"Lock screen\")"), "The paused modal should offer to lock the Mac")
-    assertTrue(source.contains("exerciseSession.beginResumePreflight()"), "Resume should reconnect without discarding progress")
-    assertTrue(source.contains("if shouldRestartSessionLimit"), "Only an explicit post-limit resume should start a new 15-minute interval")
-}
-
-test("Final extension clears the stale exercise action") {
-    let source = sourceFileContents()
-    guard let functionStart = source.range(of: "private func fiveMoreMinutes()"),
-          let functionEnd = source.range(of: "// MARK: - Pause", range: functionStart.upperBound..<source.endIndex) else {
-        assertTrue(false, "The final-extension implementation should remain discoverable")
-        return
-    }
-
-    let functionBody = source[functionStart.lowerBound..<functionEnd.lowerBound]
-    assertTrue(
-        functionBody.contains("cancelExerciseOpportunity(reason: .normalBreak)"),
-        "Starting the final extension should remove the exercise button and callback inherited from the nag"
-    )
-}
-
-test("Exercise completion waits for dismissal and survives screen lock") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("case exerciseComplete"), "Completed exercise should have a dedicated app phase")
-    assertTrue(source.contains("showDismissSuccess: Bool = false"), "The success modal should expose a persistent dismiss action")
-    assertTrue(source.contains("title: \"Start new work session\""), "The success modal should label the fresh-cycle action explicitly")
-    assertTrue(source.contains("private func lockScreenAfterExerciseCompletion()"), "The success modal should offer a lock-screen action")
-    assertTrue(source.contains("overlayController.showLockNow = true"), "The success modal should show the lock-screen action")
-    assertTrue(source.contains("private func dismissExerciseCompletion()"), "Dismissal should own the transition to a fresh work cycle")
-    assertTrue(source.contains("entry.acknowledging(at: acknowledgedAt)"), "Dismissal should be journalled before starting work")
-    assertTrue(source.contains("if self.phase == .exerciseComplete"), "Screen lock and unlock should preserve the success state")
-    assertTrue(source.contains("NSSound(named: \"Hero\")?.play()"), "Completion should play the victory sound")
-    assertTrue(!source.contains("beginFreshWorkCycleAfterExercise(at: completionDate)"), "Completion itself must not start a new work cycle")
-}
-
-test("Exercise lifecycle emits diagnostic logs without storing heart-rate samples") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("[SoBreak] Exercise preflight started"), "Exercise diagnostics should record preflight")
-    assertTrue(source.contains("[SoBreak] Exercise progress"), "Exercise diagnostics should periodically record credited duration")
-    assertTrue(source.contains("[SoBreak] Exercise ended"), "Exercise diagnostics should record terminal reasons and final progress")
-    assertTrue(source.contains("[SoBreak] Exercise completed"), "Exercise diagnostics should record successful completion")
-    assertTrue(!source.contains("Exercise BPM sample"), "Exercise diagnostics should not log individual heart-rate samples")
-}
-
-test("Completed exercises persist import-friendly summaries without raw samples") {
-    let source = sourceFileContents()
-    let whoopSource = projectFileContents("Sources/WhoopExercise.swift")
-    assertTrue(whoopSource.contains("struct CompletedExerciseRecord"), "Completed bouts should have a structured history record")
-    assertTrue(whoopSource.contains("final class ExerciseHistoryStore"), "Completed bouts should have durable history storage")
-    assertTrue(whoopSource.contains("weightedBPMSeconds"), "Average BPM should be time-weighted over fresh samples")
-    assertTrue(whoopSource.contains("exercise-history.json"), "Release history should use an import-friendly JSON file")
-    assertTrue(whoopSource.contains("let exerciseRecord: CompletedExerciseRecord?"), "The crash-recovery journal should carry the history record")
-    assertTrue(whoopSource.contains("var entries: [ExerciseCompletionJournalEntry]"), "Recovery should retain an outbox of pending history writes")
-    assertTrue(whoopSource.contains("appliedBoutIDs"), "Daily credit should deduplicate every replayed bout for the day")
-    assertTrue(source.contains("exerciseHistory.ensureRecorded(record)"), "Completion should persist history before presenting success")
-    assertTrue(source.contains("completionRecordIsDurable(entry)"), "Journal clearing should require durable history")
-}
-
-test("Exercise panel is large and legible at a distance") {
-    let source = sourceFileContents()
-    assertTrue(source.contains("NSSize(width: 560, height: 470)"), "The exercise panel should be materially larger")
-    assertTrue(source.contains("Capsule().fill(colour.opacity(isFilling ? 1 : 0.45))"), "Exercise progress should have an explicit coloured fill")
-    assertTrue(source.contains("Button(\"End session\")"), "The active panel should keep its explicit end action")
-    assertTrue(source.contains(".buttonStyle(.bordered)"), "End session should use a standard button affordance")
 }
 
 // MARK: - Results

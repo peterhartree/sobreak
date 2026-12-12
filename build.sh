@@ -38,12 +38,8 @@ swiftc \
     -framework SwiftUI \
     -framework Combine \
     -framework IOKit \
-    -framework CoreBluetooth \
-    -framework CoreWLAN \
-    -framework CoreLocation \
     -framework CoreAudio \
     -o "$MACOS/$APP_NAME" \
-    "$SCRIPT_DIR/Sources/WhoopExercise.swift" \
     "$SCRIPT_DIR/Sources/SoBreak.swift"
 
 # Copy Info.plist
@@ -64,7 +60,7 @@ if ! security find-identity -v -p codesigning | grep -Fq "\"$SIGNING_IDENTITY\""
         exit 1
     fi
     echo "Warning: '$SIGNING_IDENTITY' is unavailable; using a version-specific ad-hoc signature." >&2
-    echo "         Bluetooth permission may need to be granted again after code changes." >&2
+    echo "         macOS privacy permissions may need to be granted again after code changes." >&2
     SIGNING_IDENTITY="-"
 fi
 

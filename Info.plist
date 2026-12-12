@@ -22,11 +22,5 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>So Break connects to your bound WHOOP to read live heart rate during exercise breaks.</string>
-    <key>NSLocationUsageDescription</key>
-    <string>So Break uses Location permission to confirm that the Mac is connected to an allowed home Wi-Fi network.</string>
-    <key>NSLocationWhenInUseUsageDescription</key>
-    <string>So Break checks the current Wi-Fi network only while the app is running so exercise breaks remain home-only.</string>
 </dict>
 </plist>
