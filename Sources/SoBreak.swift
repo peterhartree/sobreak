@@ -1992,8 +1992,7 @@ class SoBreakController: NSObject {
 
         menu.addItem(NSMenuItem.separator())
 
-        let shortPomodoroItem = NSMenuItem(title: "Start \(settings.shortPomodoroMinutesInt) min timer", action: #selector(startPomodoroShort), keyEquivalent: "t")
-        shortPomodoroItem.keyEquivalentModifierMask = [.command, .option]
+        let shortPomodoroItem = NSMenuItem(title: "Start \(settings.shortPomodoroMinutesInt) min timer", action: #selector(startPomodoroShort), keyEquivalent: "")
         shortPomodoroItem.target = self
         shortPomodoroItem.tag = 200
         menu.addItem(shortPomodoroItem)
@@ -2002,6 +2001,12 @@ class SoBreakController: NSObject {
         longPomodoroItem.target = self
         longPomodoroItem.tag = 201
         menu.addItem(longPomodoroItem)
+
+        let pickerItem = NSMenuItem(title: "Start timer…", action: #selector(showTimerPickerFromMenu), keyEquivalent: "t")
+        pickerItem.keyEquivalentModifierMask = [.command, .option]
+        pickerItem.target = self
+        pickerItem.tag = 203
+        menu.addItem(pickerItem)
 
         let cancelPomo = NSMenuItem(title: "Cancel timer", action: #selector(cancelPomodoro), keyEquivalent: "")
         cancelPomo.target = self
@@ -2918,11 +2923,8 @@ class SoBreakController: NSObject {
             let controller = Unmanaged<SoBreakController>.fromOpaque(userData).takeUnretainedValue()
             DispatchQueue.main.async {
                 switch hotkeyID.id {
-                case 1: // Cmd+Option+T — start short pomodoro
-                    let minutes = controller.settings.shortPomodoroMinutesInt
-                    if controller.startPomodoro(minutes: minutes) {
-                        controller.showConfirmationToast("\(minutes) min timer started")
-                    }
+                case 1: // Cmd+Option+T — choose a focus timer
+                    controller.toggleTimerPicker()
                 #if DEBUG
                 case 2: // Cmd+Option+D — cycle debug preview
                     controller.cycleDebugPreview()
@@ -2936,7 +2938,7 @@ class SoBreakController: NSObject {
 
         let modifiers: UInt32 = UInt32(cmdKey | optionKey)
 
-        // Hotkey 1: Cmd+Option+T — short pomodoro
+        // Hotkey 1: Cmd+Option+T — focus timer picker
         var ref1: EventHotKeyRef?
         let id1 = EventHotKeyID(signature: OSType(0x5442524B), id: 1)
         RegisterEventHotKey(UInt32(kVK_ANSI_T), modifiers, id1, GetApplicationEventTarget(), 0, &ref1)
@@ -2949,9 +2951,9 @@ class SoBreakController: NSObject {
         RegisterEventHotKey(UInt32(kVK_ANSI_D), modifiers, id2, GetApplicationEventTarget(), 0, &ref2)
         hotkeyRefs.append(ref2)
 
-        NSLog("[SoBreak] Registered global hotkeys: Cmd+Option+T (short pomodoro), Cmd+Option+D (debug preview)")
+        NSLog("[SoBreak] Registered global hotkeys: Cmd+Option+T (timer picker), Cmd+Option+D (debug preview)")
         #else
-        NSLog("[SoBreak] Registered global hotkey: Cmd+Option+T (short pomodoro)")
+        NSLog("[SoBreak] Registered global hotkey: Cmd+Option+T (timer picker)")
         #endif
     }
 
@@ -3108,6 +3110,113 @@ class SoBreakController: NSObject {
         return true
     }
 
+    // MARK: - Timer Picker (Cmd+Option+T)
+
+    private var timerPickerWindow: NSWindow?
+    private var timerPickerKeyMonitor: Any?
+    private var timerPickerResignObserver: NSObjectProtocol?
+    private var appBeforeTimerPicker: NSRunningApplication?
+
+    func toggleTimerPicker() {
+        if timerPickerWindow != nil {
+            dismissTimerPicker()
+        } else {
+            showTimerPicker()
+        }
+    }
+
+    @objc private func showTimerPickerFromMenu() {
+        showTimerPicker()
+    }
+
+    private func showTimerPicker() {
+        guard phase == .working else {
+            NSLog("[SoBreak] Timer picker ignored — not in working phase")
+            return
+        }
+        confirmationWindow?.orderOut(nil)
+
+        let model = TimerPickerModel(
+            shortMinutes: settings.shortPomodoroMinutesInt,
+            longMinutes: settings.longPomodoroMinutesInt
+        )
+        model.onStart = { [weak self] minutes in
+            guard let self = self else { return }
+            self.dismissTimerPicker()
+            if self.startPomodoro(minutes: minutes) {
+                self.showConfirmationToast("\(minutes) min timer started")
+            }
+        }
+
+        let size = TimerPickerView.size
+        let hostingView = NSHostingView(rootView: TimerPickerView(model: model))
+        hostingView.frame = NSRect(origin: .zero, size: size)
+
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? NSScreen.main ?? NSScreen.screens.first!
+        let origin = NSPoint(
+            x: screen.visibleFrame.midX - size.width / 2,
+            y: screen.visibleFrame.midY - size.height / 2 + screen.visibleFrame.height * 0.12
+        )
+
+        // A non-activating panel takes typing without activating So Break, so
+        // the app you were in keeps focus once the picker closes.
+        let win = TimerPickerPanel(contentRect: NSRect(origin: origin, size: size),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        win.contentView = hostingView
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+        win.hasShadow = true
+        win.isReleasedWhenClosed = false
+        win.isMovableByWindowBackground = true
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        timerPickerWindow = win
+
+        timerPickerKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self, event.window === self.timerPickerWindow else { return event }
+            if event.keyCode == UInt16(kVK_Escape) {
+                self.dismissTimerPicker()
+                return nil
+            }
+            return event
+        }
+        timerPickerResignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: win, queue: .main
+        ) { [weak self] _ in
+            // Clicking elsewhere closes the picker.
+            self?.dismissTimerPicker()
+        }
+
+        win.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak self, weak win] in
+            // Some apps keep the keyboard from a non-activating panel; activate
+            // So Break then, and hand focus back when the picker closes.
+            guard let self = self, let win = win, self.timerPickerWindow === win, !win.isKeyWindow else { return }
+            self.appBeforeTimerPicker = NSWorkspace.shared.frontmostApplication
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func dismissTimerPicker() {
+        guard let win = timerPickerWindow else { return }
+        timerPickerWindow = nil
+        if let monitor = timerPickerKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            timerPickerKeyMonitor = nil
+        }
+        if let observer = timerPickerResignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            timerPickerResignObserver = nil
+        }
+        win.orderOut(nil)
+        if let previous = appBeforeTimerPicker, previous != NSRunningApplication.current {
+            previous.activate()
+        }
+        appBeforeTimerPicker = nil
+    }
+
     @objc private func cancelPomodoro() {
         pomodoroStartTime = nil
         customWorkDuration = nil
@@ -3125,6 +3234,7 @@ class SoBreakController: NSObject {
         menu.item(withTag: 201)?.title = "Start \(settings.longPomodoroMinutesInt) min timer"
         menu.item(withTag: 200)?.isHidden = hasCustom || !canStart
         menu.item(withTag: 201)?.isHidden = hasCustom || !canStart
+        menu.item(withTag: 203)?.isHidden = !canStart
         menu.item(withTag: 202)?.isHidden = !hasCustom // "Cancel timer"
         menu.item(withTag: 300)?.isHidden = phase != .paused // "Resume reminders"
         if hasCustom {
@@ -3133,6 +3243,104 @@ class SoBreakController: NSObject {
         }
     }
 
+}
+
+// MARK: - Timer Picker View
+
+final class TimerPickerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+final class TimerPickerModel: ObservableObject {
+    static let allowedMinutes = 1...180
+
+    let shortMinutes: Int
+    let longMinutes: Int
+    @Published var minutesText: String
+    var onStart: ((Int) -> Void)?
+
+    init(shortMinutes: Int, longMinutes: Int) {
+        self.shortMinutes = shortMinutes
+        self.longMinutes = longMinutes
+        self.minutesText = String(shortMinutes)
+    }
+
+    var customMinutes: Int? {
+        guard let value = Int(minutesText.trimmingCharacters(in: .whitespaces)),
+              Self.allowedMinutes.contains(value) else { return nil }
+        return value
+    }
+
+    func start(_ minutes: Int) {
+        onStart?(minutes)
+    }
+
+    func startCustom() {
+        if let minutes = customMinutes { start(minutes) }
+    }
+}
+
+struct TimerPickerView: View {
+    static let size = NSSize(width: 300, height: 176)
+
+    @ObservedObject var model: TimerPickerModel
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Start a focus timer")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundColor(Palette.suiInk)
+
+            HStack(spacing: 10) {
+                PillButton(title: "\(model.shortMinutes) min", color: Palette.suiCyan, size: .compact) {
+                    model.start(model.shortMinutes)
+                }
+                if model.longMinutes != model.shortMinutes {
+                    PillButton(title: "\(model.longMinutes) min", color: Palette.suiCyan, size: .compact) {
+                        model.start(model.longMinutes)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("", text: $model.minutesText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15, weight: .medium, design: .rounded).monospacedDigit())
+                    .foregroundColor(Palette.suiInk)
+                    .multilineTextAlignment(.center)
+                    .frame(width: 48)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.suiPaperDark))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(fieldFocused ? Palette.suiCyan : Palette.suiInk.opacity(0.12), lineWidth: 1.5)
+                    )
+                    .focused($fieldFocused)
+                    .onSubmit { model.startCustom() }
+                    .accessibilityLabel("Minutes")
+                Text("min")
+                    .font(.system(size: 13, weight: .regular, design: .rounded))
+                    .foregroundColor(Palette.suiGray)
+                PillButton(title: "Start", color: Palette.suiPink, size: .compact) {
+                    model.startCustom()
+                }
+                .disabled(model.customMinutes == nil)
+                .opacity(model.customMinutes == nil ? 0.4 : 1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(Palette.suiPaper)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Palette.suiCyan, lineWidth: 2)
+        )
+        .onAppear {
+            DispatchQueue.main.async { fieldFocused = true }
+        }
+    }
 }
 
 // MARK: - App Delegate

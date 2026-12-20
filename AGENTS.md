@@ -38,5 +38,5 @@ The script:
 - `./build.sh --debug` — build with short timers (5s work duration)
 - `./install.sh` — build + install to ~/Applications + LaunchAgent
 - `Cmd+Option+D` — cycle through debug preview states (all views)
-- `Cmd+Option+T` — start the short focus timer preset
+- `Cmd+Option+T` — open the focus timer picker (presets or a custom number of minutes)
 - `mockup.html` — HTML mockup of all views for rapid UI iteration
