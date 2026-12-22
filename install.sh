@@ -13,7 +13,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="SoBreak"
 BUILD_DIR="$SCRIPT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
-INSTALL_DIR="$HOME/Applications"
+# Must be /Applications: on macOS 27, menu bar icons of apps run from elsewhere
+# (including ~/Applications) are not drawn while Thaw is hiding items.
+# https://github.com/thaw-app/Thaw/issues/1374
+INSTALL_DIR="/Applications"
+OLD_APP="$HOME/Applications/SoBreak.app"
 LAUNCH_AGENT_DIR="$HOME/Library/LaunchAgents"
 PLIST_NAME="is.pjh.so-break.plist"
 LABEL="is.pjh.so-break"
@@ -24,12 +28,13 @@ echo "Building release..."
 
 # Install app
 echo "Installing to $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR"
-if [ -d "$INSTALL_DIR/$APP_NAME.app" ]; then
-    # Stop running instance first
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    trash "$INSTALL_DIR/$APP_NAME.app"
-fi
+# Stop running instance first
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+for existing in "$INSTALL_DIR/$APP_NAME.app" "$OLD_APP"; do
+    if [ -d "$existing" ]; then
+        trash "$existing"
+    fi
+done
 cp -R "$APP_BUNDLE" "$INSTALL_DIR/"
 
 # Install LaunchAgent
