@@ -200,13 +200,13 @@ test("Snooze confirmation delays are configured") {
 test("Snooze button is disabled until countdown finishes") {
     let source = sourceFileContents()
     assertTrue(source.contains("@Published var isSnoozeEnabled: Bool = true"), "Overlay controller should track snooze enabled state")
-    assertTrue(source.contains(".disabled(!controller.isSnoozeEnabled)"), "Snooze button should be disabled during the countdown")
+    assertTrue(source.contains("isEnabled: controller.isSnoozeEnabled") && source.contains(".disabled(!isEnabled)"), "Snooze button should be disabled during the countdown")
 }
 
 test("Snooze countdown logic depends on snooze count") {
     let source = sourceFileContents()
     assertTrue(source.contains("private func snoozeConfirmationDelay() -> TimeInterval"), "Controller should expose snooze countdown timing")
-    assertTrue(source.contains("snoozeCount == 0 ? settings.firstSnoozeConfirmationDelay : settings.repeatedSnoozeConfirmationDelay"), "Snooze confirmation delays should come from settings")
+    assertTrue(source.contains("second: settings.repeatedSnoozeConfirmationDelay"), "Snooze confirmation delays should come from settings")
     assertTrue(source.contains("private func updateSnoozeButtonState(now: Date = Date())"), "Controller should update the snooze button countdown over time")
 }
 
@@ -282,7 +282,8 @@ test("Media deferral is capped") {
     assertTrue(source.contains("Media deferral cap reached — showing alert anyway"), "checkAssertions should enforce the cap")
     assertTrue(source.contains("state.alertPendingSince = alertPendingSince"), "Cap window must survive relaunch")
     assertTrue(source.contains("if alertPendingSince == nil { alertPendingSince = Date() }"), "Re-entering deferral must not restart the cap window")
-    assertTrue(source.contains("state.fiveMoreClickCount = fiveMoreClickCount"), "Extension escalation must survive relaunch")
+    assertTrue(source.contains("state.snoozeCount = snoozeCount"), "Snooze and extension escalation must survive relaunch")
+    assertTrue(!source.contains("fiveMoreClickCount"), "Extra minutes must share the snooze count, not keep their own")
 }
 
 test("Enforcement state is persisted") {

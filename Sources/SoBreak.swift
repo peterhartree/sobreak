@@ -221,7 +221,6 @@ struct PersistedState {
         static let pomodoroStart = prefix + "state.pomodoroStart"
         static let pomodoroDuration = prefix + "state.pomodoroDuration"
         static let alertPendingSince = prefix + "state.alertPendingSince"
-        static let fiveMoreClickCount = prefix + "state.fiveMoreClickCount"
         static let coarsePhase = prefix + "state.coarsePhase"
         static let lockedAt = prefix + "state.lockedAt"
         static let pausedUntil = prefix + "state.pausedUntil"
@@ -236,7 +235,6 @@ struct PersistedState {
     var pomodoroStart: Date?
     var pomodoroDuration: TimeInterval?
     var alertPendingSince: Date?
-    var fiveMoreClickCount: Int = 0
     var coarsePhase: CoarsePhase = .working
     var lockedAt: Date?
     var pausedUntil: Date?
@@ -286,7 +284,6 @@ struct PersistedState {
         state.pomodoroStart = date(defaults, Keys.pomodoroStart)
         state.pomodoroDuration = interval(defaults, Keys.pomodoroDuration)
         state.alertPendingSince = date(defaults, Keys.alertPendingSince)
-        state.fiveMoreClickCount = defaults.integer(forKey: Keys.fiveMoreClickCount)
         state.coarsePhase = defaults.string(forKey: Keys.coarsePhase).flatMap(CoarsePhase.init) ?? .working
         state.lockedAt = date(defaults, Keys.lockedAt)
         state.pausedUntil = date(defaults, Keys.pausedUntil)
@@ -303,7 +300,6 @@ struct PersistedState {
         Self.set(defaults, Keys.pomodoroStart, pomodoroStart)
         Self.set(defaults, Keys.pomodoroDuration, pomodoroDuration)
         Self.set(defaults, Keys.alertPendingSince, alertPendingSince)
-        defaults.set(fiveMoreClickCount, forKey: Keys.fiveMoreClickCount)
         defaults.set(coarsePhase.rawValue, forKey: Keys.coarsePhase)
         Self.set(defaults, Keys.lockedAt, lockedAt)
         Self.set(defaults, Keys.pausedUntil, pausedUntil)
@@ -451,7 +447,7 @@ enum SettingsGate {
         Rule(label: "Long focus timer", increaseWeakens: true, unit: "min", value: { $0.longPomodoroMinutes }),
         Rule(label: "Defer reminders during video or calls", increaseWeakens: true, unit: "", value: { $0.mediaDeferralEnabled ? 1 : 0 }),
         Rule(label: "First snooze unlock delay", increaseWeakens: false, unit: "sec", value: { $0.firstSnoozeConfirmationSeconds }),
-        Rule(label: "Later snooze unlock delay", increaseWeakens: false, unit: "sec", value: { $0.repeatedSnoozeConfirmationSeconds }),
+        Rule(label: "Second snooze unlock delay", increaseWeakens: false, unit: "sec", value: { $0.repeatedSnoozeConfirmationSeconds }),
         Rule(label: "Reset after screen locked for", increaseWeakens: false, unit: "min", value: { $0.lockResetMinutes }),
         Rule(label: "Play reminder sounds", increaseWeakens: false, unit: "", value: { $0.soundEnabled ? 1 : 0 }),
     ]
@@ -583,6 +579,48 @@ enum ChallengeWords {
 
     static func prompt(count: Int = 13) -> String {
         Array(all.shuffled().prefix(count)).joined(separator: " ")
+    }
+}
+
+// MARK: - Snooze Friction
+
+/// Every way of putting off a due break ("Snooze" and "1 more minute") adds to
+/// one count, and each one makes the next harder: the unlock countdown doubles,
+/// then a random code has to be typed backwards, and the code gets longer.
+enum SnoozeFriction {
+    static let maxUnlockDelay: TimeInterval = 180
+    static let snoozesBeforeCode = 3
+    static let codeLengthRange = 10...20
+    /// No characters that are easily mistaken for each other (0/o, 1/l/i).
+    static let codeAlphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
+
+    static func unlockDelay(snoozeCount: Int, first: TimeInterval, second: TimeInterval) -> TimeInterval {
+        guard snoozeCount > 0 else { return first }
+        // Floor the base so a zero setting still escalates.
+        return min(max(second, 5) * pow(2, Double(min(snoozeCount - 1, 10))), maxUnlockDelay)
+    }
+
+    /// Nil while a snooze still needs only the countdown.
+    static func codeLength(snoozeCount: Int) -> Int? {
+        guard snoozeCount >= snoozesBeforeCode else { return nil }
+        let extra = min(snoozeCount - snoozesBeforeCode, codeLengthRange.count) * 2
+        return min(codeLengthRange.lowerBound + extra, codeLengthRange.upperBound)
+    }
+
+    static func code(snoozeCount: Int) -> String? {
+        codeLength(snoozeCount: snoozeCount).map { length in
+            String((0..<length).map { _ in codeAlphabet.randomElement()! })
+        }
+    }
+
+    /// Only typing or deleting at the end counts. This rejects paste, and typing
+    /// the code forwards with the cursor moved back to the start each time.
+    static func acceptsEdit(from old: String, to new: String) -> Bool {
+        old.hasPrefix(new) || (new.hasPrefix(old) && new.count == old.count + 1)
+    }
+
+    static func isSolved(_ input: String, code: String) -> Bool {
+        input.lowercased() == String(code.reversed())
     }
 }
 
@@ -808,6 +846,8 @@ class OverlayWindowController: NSObject, ObservableObject {
     @Published var isSnoozeEnabled: Bool = true
     @Published var fiveMoreLabel: String = "1 more minute"
     @Published var isFiveMoreEnabled: Bool = true
+    /// When set, the code to type backwards once the countdown has finished.
+    @Published var snoozeCode: String?
 
     var onSnooze: (() -> Void)?
     var onTakeBreak: (() -> Void)?
@@ -1129,6 +1169,12 @@ struct OverlayView: View {
         .background(Palette.suiPaper)
     }
 
+    private var activeSnoozeCode: String? {
+        let isReady = (controller.showSnooze && controller.isSnoozeEnabled)
+            || (controller.showFiveMore && controller.isFiveMoreEnabled)
+        return isReady ? controller.snoozeCode : nil
+    }
+
     // Full centered layout for break alerts and nag
     private var fullContent: some View {
         VStack(spacing: 0) {
@@ -1138,7 +1184,7 @@ struct OverlayView: View {
                 DogeEntranceView(
                     image: img,
                     animation: controller.dogeImageEnum.entranceAnimation,
-                    size: 180
+                    size: activeSnoozeCode == nil ? 180 : 120
                 )
             }
 
@@ -1206,26 +1252,38 @@ struct OverlayView: View {
             }
 
             if controller.showSnooze {
-                Button(action: { controller.onSnooze?() }) {
-                    Text(controller.snoozeLabel)
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundColor(Palette.suiGray)
-                }
-                .buttonStyle(.plain)
-                .disabled(!controller.isSnoozeEnabled)
-                .opacity(controller.isSnoozeEnabled ? 1 : 0.4)
+                extraTimeControl(
+                    label: controller.snoozeLabel,
+                    isEnabled: controller.isSnoozeEnabled,
+                    action: { controller.onSnooze?() }
+                )
             }
 
             if controller.showFiveMore {
-                Button(action: { controller.onFiveMore?() }) {
-                    Text(controller.fiveMoreLabel)
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundColor(Palette.suiGray)
-                }
-                .buttonStyle(.plain)
-                .disabled(!controller.isFiveMoreEnabled)
-                .opacity(controller.isFiveMoreEnabled ? 1 : 0.4)
+                extraTimeControl(
+                    label: controller.fiveMoreLabel,
+                    isEnabled: controller.isFiveMoreEnabled,
+                    action: { controller.onFiveMore?() }
+                )
             }
+        }
+    }
+
+    @ViewBuilder
+    private func extraTimeControl(label: String, isEnabled: Bool, action: @escaping () -> Void) -> some View {
+        if let code = activeSnoozeCode {
+            ReverseCodeView(label: label, code: code, onSuccess: action)
+                .id(code)
+        } else {
+            Button(action: action) {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(Palette.suiGray)
+            }
+            .buttonStyle(.plain)
+            .disabled(!isEnabled)
+            .opacity(isEnabled ? 1 : 0.4)
         }
     }
 
@@ -1389,6 +1447,64 @@ struct TypingChallengeView: View {
     }
 }
 
+/// Gate on repeated snoozes: type a random code backwards.
+struct ReverseCodeView: View {
+    let label: String
+    let code: String
+    let onSuccess: () -> Void
+
+    @State private var input = ""
+    @State private var lastAccepted = ""
+    @FocusState private var isFocused: Bool
+
+    private var isMismatch: Bool {
+        !String(code.reversed()).hasPrefix(input.lowercased())
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("\(label): type this backwards")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundColor(Palette.suiInk)
+
+            Text(code)
+                .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                .foregroundColor(Palette.suiInk)
+
+            TextField("", text: $input)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16, design: .monospaced))
+                .foregroundColor(Palette.suiInk)
+                .multilineTextAlignment(.center)
+                .autocorrectionDisabled(true)
+                .focused($isFocused)
+                .accessibilityLabel("Code typed backwards")
+                .padding(.vertical, 6)
+                .frame(width: 260)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isMismatch ? Palette.suiPink : Palette.suiGray.opacity(0.5),
+                                lineWidth: isMismatch ? 2 : 1)
+                )
+                .onChange(of: input) { newValue in
+                    guard newValue != lastAccepted else { return }
+                    guard SnoozeFriction.acceptsEdit(from: lastAccepted, to: newValue) else {
+                        input = lastAccepted
+                        return
+                    }
+                    lastAccepted = newValue
+                    if SnoozeFriction.isSolved(newValue, code: code) {
+                        onSuccess()
+                    }
+                }
+        }
+        .padding(.top, 4)
+        .onAppear { DispatchQueue.main.async { isFocused = true } }
+    }
+}
+
 // MARK: - Settings Window
 
 class SettingsWindowController {
@@ -1491,7 +1607,7 @@ struct SettingsView: View {
                         MinutesStepper(title: "Third snooze", value: $draft.thirdSnoozeMinutes, range: 1...60, step: 1)
                         MinutesStepper(title: "Later snoozes", value: $draft.laterSnoozeMinutes, range: 1...30, step: 1)
                         SecondsStepper(title: "First snooze unlock delay", value: $draft.firstSnoozeConfirmationSeconds, range: 0...30, step: 1)
-                        SecondsStepper(title: "Later snooze unlock delay", value: $draft.repeatedSnoozeConfirmationSeconds, range: 0...30, step: 1)
+                        SecondsStepper(title: "Second snooze unlock delay", value: $draft.repeatedSnoozeConfirmationSeconds, range: 0...30, step: 1)
                     }
 
                     SettingsSection(title: "Break") {
@@ -1820,11 +1936,11 @@ class SoBreakController: NSObject {
     private var snoozeReadyLabel: String = "Snooze \(Int(AppSettings.shared.firstSnoozeMinutes.rounded())) min"
     private var pendingSnoozeDuration: TimeInterval?
     private var fiveMoreUnlockAt: Date?
-    private var fiveMoreClickCount: Int = 0
     private static let fiveMoreReadyLabel = "1 more minute"
-    private static let firstFiveMoreDelay: TimeInterval = 5
-    private static let repeatedFiveMoreDelay: TimeInterval = 10
     private var lockedAt: Date?
+    /// The screen was locked after "Take a break". Unlocking too soon goes back
+    /// to the nag, not to a fresh alert with another wrap-up countdown.
+    private var breakOwed = false
 
     let runtimeState = RuntimeState()
     private var pausedUntil: Date? {
@@ -1856,7 +1972,6 @@ class SoBreakController: NSObject {
         state.pomodoroStart = pomodoroStartTime
         state.pomodoroDuration = customWorkDuration
         state.alertPendingSince = alertPendingSince
-        state.fiveMoreClickCount = fiveMoreClickCount
         state.coarsePhase = coarsePhase(for: phase)
         state.lockedAt = lockedAt
         state.pausedUntil = pausedUntil
@@ -1866,7 +1981,8 @@ class SoBreakController: NSObject {
 
     private func coarsePhase(for phase: AppPhase) -> PersistedState.CoarsePhase {
         switch phase {
-        case .idle, .working, .paused: return .working
+        case .idle: return breakOwed ? .nagging : .working
+        case .working, .paused: return .working
         case .alertPending, .alertShown: return .alert
         case .graceCountdown: return .grace
         case .nagging: return .nagging
@@ -1909,6 +2025,7 @@ class SoBreakController: NSObject {
             pomodoroStartTime = saved.pomodoroStart
             customWorkDuration = saved.pomodoroDuration
             lockedAt = lockStart
+            breakOwed = saved.coarsePhase == .grace || saved.coarsePhase == .nagging
             phase = .idle
             NSLog("[SoBreak] Launched while the screen is locked — waiting for unlock (locked since \(lockStart))")
             updatePomodoroMenuItems()
@@ -1929,7 +2046,6 @@ class SoBreakController: NSObject {
         pomodoroStartTime = saved.pomodoroStart
         customWorkDuration = saved.pomodoroDuration
         alertPendingSince = saved.alertPendingSince
-        fiveMoreClickCount = saved.fiveMoreClickCount
         lockedAt = nil
         phase = .working
         NSLog("[SoBreak] Restored state after relaunch (elapsed: \(Int(now.timeIntervalSince(workStartTime!)))s, snoozes: \(snoozeCount), phase was: \(saved.coarsePhase.rawValue))")
@@ -2208,7 +2324,10 @@ class SoBreakController: NSObject {
                 NSLog("[SoBreak] Locked for \(Int(lockDuration))s — preserving break counter")
                 self.workStartTime = start.addingTimeInterval(lockDuration)
             }
+            let returnToNag = self.breakOwed && lockDuration < settings.lockResetThreshold
+            self.breakOwed = false
             self.startWorking(snoozeCount: snooze.count, snoozeUntil: snooze.until)
+            if returnToNag { self.showNag() }
         }
     }
 
@@ -2227,6 +2346,7 @@ class SoBreakController: NSObject {
             self.cancelAllTimers()
             self.overlayController.dismiss()
             self.hideDim()
+            if self.phase == .graceCountdown || self.phase == .nagging { self.breakOwed = true }
             self.phase = .idle
             // Preserve workStartTime and the snooze escalation so a quick unlock
             // (< configured threshold) resumes both; the unlock handler resets them otherwise.
@@ -2277,7 +2397,11 @@ class SoBreakController: NSObject {
     }
 
     private func snoozeConfirmationDelay() -> TimeInterval {
-        snoozeCount == 0 ? settings.firstSnoozeConfirmationDelay : settings.repeatedSnoozeConfirmationDelay
+        SnoozeFriction.unlockDelay(
+            snoozeCount: snoozeCount,
+            first: settings.firstSnoozeConfirmationDelay,
+            second: settings.repeatedSnoozeConfirmationDelay
+        )
     }
 
     private func snoozeDuration(forSnoozeNumber number: Int) -> TimeInterval {
@@ -2347,7 +2471,6 @@ class SoBreakController: NSObject {
         snoozeUnlockAt = nil
         pendingSnoozeDuration = nil
         fiveMoreUnlockAt = nil
-        fiveMoreClickCount = 0
         if activeWorkDuration == nil {
             activeWorkDuration = settings.workDuration
             activeAmberLeadTime = settings.amberLeadTime
@@ -2568,6 +2691,7 @@ class SoBreakController: NSObject {
         snoozeReadyLabel = snapshot.snoozeReadyLabel
         snoozeUnlockAt = snapshot.snoozeUnlockAt
         overlayController.snoozeLabel = snoozeReadyLabel
+        overlayController.snoozeCode = SnoozeFriction.code(snoozeCount: snoozeCount)
         overlayController.showSnooze = true
         overlayController.showTakeBreak = true
         overlayController.showLockNow = false
@@ -2690,8 +2814,8 @@ class SoBreakController: NSObject {
         overlayController.showFiveMore = true
         overlayController.showCountdown = false
 
-        let fiveMoreDelay = fiveMoreClickCount == 0 ? Self.firstFiveMoreDelay : Self.repeatedFiveMoreDelay
-        fiveMoreUnlockAt = Date().addingTimeInterval(fiveMoreDelay)
+        fiveMoreUnlockAt = Date().addingTimeInterval(snoozeConfirmationDelay())
+        overlayController.snoozeCode = SnoozeFriction.code(snoozeCount: snoozeCount)
         overlayController.fiveMoreLabel = Self.fiveMoreReadyLabel
         updateFiveMoreButtonState()
 
@@ -2713,7 +2837,9 @@ class SoBreakController: NSObject {
         }
 
         fiveMoreUnlockAt = nil
-        fiveMoreClickCount += 1
+        // An extra minute is a snooze: same count, same escalation.
+        snoozeCount += 1
+        NSLog("[SoBreak] Extra time (snooze count: \(snoozeCount), duration: \(Int(settings.finalExtension))s)")
         phase = .graceCountdown
         graceStartTime = Date()
         graceDuration = settings.finalExtension
@@ -2767,7 +2893,6 @@ class SoBreakController: NSObject {
         snoozeUnlockAt = nil
         pendingSnoozeDuration = nil
         fiveMoreUnlockAt = nil
-        fiveMoreClickCount = 0
         updatePomodoroMenuItems()
         updateMenuBarDisplay()
         persistState()
@@ -2976,8 +3101,8 @@ class SoBreakController: NSObject {
             snoozeCount = 0
             showBreakAlert()
         case 1:
-            stepName = "Break alert (snoozed 2x)"
-            snoozeCount = 2
+            stepName = "Break alert (snoozed 3x, typing code)"
+            snoozeCount = 3
             showBreakAlert()
         case 2:
             stepName = "Grace countdown"

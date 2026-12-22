@@ -10,6 +10,7 @@ A menu bar break reminder for macOS. Nudges you to take a break after an hour of
 
 - **Hourly reminders** — after 60 minutes of screen time, a friendly doge appears suggesting a break
 - **Snooze** — dismiss with a snooze that shortens each time: 10, 5, then 3 minutes, then 1 minute; messages escalate the longer you go
+- **Snoozing gets harder** — every snooze or extra minute counts towards the same total. The button's unlock countdown doubles each time (5, 10, 20, 40 seconds, up to 3 minutes), and from the fourth you also have to type a random code backwards, starting at 10 characters and growing to 20. Only a real break or an emergency pause resets it
 - **Grace period** — "Take a break" starts a 2-minute countdown to wrap up, then prompts you to lock your screen
 - **Media-aware** — defers alerts while you're on a call (detected by microphone, camera or WebRTC use, so background-tab calls count) or watching something (video deferral capped at 3 hours past the deadline; calls are never interrupted)
 - **Focus timers** — start a short, long or custom-length focus timer from the menu bar or with Cmd+Option+T; a focus timer can bring a break forward but never push it back

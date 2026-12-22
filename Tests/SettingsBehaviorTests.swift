@@ -47,6 +47,8 @@ struct SettingsBehaviorTestRunner {
             ("launch decision waits out a currently locked screen", testLaunchDecisionWhileScreenLocked),
             ("a short lock keeps the snooze escalation", testSnoozeSurvivesShortLock),
             ("launch decision resets on missing or bad state", testLaunchDecisionBadState),
+            ("snooze friction keeps escalating", testSnoozeFrictionEscalates),
+            ("snooze code must be typed backwards", testSnoozeCodeTyping),
             ("challenge prompt draws distinct known words", testChallengePrompt),
         ]
 
@@ -305,6 +307,27 @@ struct SettingsBehaviorTestRunner {
             PersistedState.launchDecision(now: now, lastAliveAt: nil, lockedAt: nil,
                                           workStartTime: now.addingTimeInterval(-600), lockResetThreshold: 300),
             .fresh, "Missing heartbeat means fresh")
+    }
+
+    static func testSnoozeFrictionEscalates() throws {
+        let delays = (0...8).map { SnoozeFriction.unlockDelay(snoozeCount: $0, first: 5, second: 10) }
+        try expectEqual(delays, [5, 10, 20, 40, 80, 160, 180, 180, 180], "Unlock delays")
+        try expectEqual(SnoozeFriction.unlockDelay(snoozeCount: 3, first: 0, second: 0), 20, "A zero setting still escalates")
+        let lengths = (0...9).map { SnoozeFriction.codeLength(snoozeCount: $0) }
+        try expectEqual(lengths, [nil, nil, nil, 10, 12, 14, 16, 18, 20, 20], "Code lengths")
+        try expectEqual(SnoozeFriction.codeLength(snoozeCount: .max), 20, "Huge counts stay capped")
+        try expectEqual(SnoozeFriction.unlockDelay(snoozeCount: .max, first: 5, second: 10), 180, "Huge counts stay capped")
+        try expectEqual(SnoozeFriction.code(snoozeCount: 4)?.count, 12, "Code has the requested length")
+    }
+
+    static func testSnoozeCodeTyping() throws {
+        try expect(SnoozeFriction.isSolved("cba", code: "abc"), "Reversed code solves")
+        try expect(SnoozeFriction.isSolved("CBA", code: "abc"), "Case is ignored")
+        try expect(!SnoozeFriction.isSolved("abc", code: "abc"), "Forward code does not solve")
+        try expect(SnoozeFriction.acceptsEdit(from: "cb", to: "cba"), "Typing at the end is allowed")
+        try expect(SnoozeFriction.acceptsEdit(from: "cba", to: ""), "Deleting is allowed")
+        try expect(!SnoozeFriction.acceptsEdit(from: "", to: "cba"), "Paste is rejected")
+        try expect(!SnoozeFriction.acceptsEdit(from: "a", to: "ba"), "Typing forwards at the start is rejected")
     }
 
     static func testChallengePrompt() throws {
