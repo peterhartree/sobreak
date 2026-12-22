@@ -59,7 +59,7 @@ So Break lives in your menu bar. The icon changes to show your current state:
 - **●** (red) — break is overdue
 - **2:00** (cyan) — grace period countdown
 
-The app resets its timer once your screen has been locked for a few minutes, so taking a break is as simple as locking up and walking away.
+The app resets its timer once your screen has been locked for a few minutes, so taking a break is as simple as locking up and walking away. Press Enter on a break reminder to lock the screen.
 
 ## Development
 

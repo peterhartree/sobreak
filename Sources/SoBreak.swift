@@ -817,6 +817,19 @@ class MediaDetector {
 class KeyableWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Handles Return and Enter ahead of any focused control or text field.
+    var onReturn: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if let onReturn, event.type == .keyDown,
+           [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)),
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) {
+            if !event.isARepeat { onReturn() }
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 class OverlayWindowController: NSObject, ObservableObject {
@@ -826,7 +839,12 @@ class OverlayWindowController: NSObject, ObservableObject {
         static let topShadowCompensation: CGFloat = 0
     }
 
-    private var centerWindow: NSWindow?
+    /// An Enter meant for the app being typed in must not lock the screen just
+    /// as the modal appears over it.
+    static let returnKeyDelay: TimeInterval = 1
+    private var shownAt = Date.distantPast
+
+    private(set) var centerWindow: KeyableWindow?
     private var topWindow: NSWindow?
 
     @Published var message: String = ""
@@ -861,6 +879,7 @@ class OverlayWindowController: NSObject, ObservableObject {
 
         let activeScreen = activeScreenForMouse()
         let window = window(for: position)
+        shownAt = Date()
 
         positionWindow(window, on: activeScreen, position: position)
         inactiveWindow(for: position)?.orderOut(nil)
@@ -909,6 +928,10 @@ class OverlayWindowController: NSObject, ObservableObject {
                 rootView: OverlayView(controller: self, layout: .center)
                     .frame(width: Metrics.centerSize.width, height: Metrics.centerSize.height)
             )
+            centerWindow?.onReturn = { [weak self] in
+                guard let self, Date().timeIntervalSince(self.shownAt) >= Self.returnKeyDelay else { return }
+                self.onLockNow?()
+            }
         }
 
         if topWindow == nil {
@@ -920,7 +943,7 @@ class OverlayWindowController: NSObject, ObservableObject {
         }
     }
 
-    private func makeWindow<Content: View>(size: NSSize, rootView: Content) -> NSWindow {
+    private func makeWindow<Content: View>(size: NSSize, rootView: Content) -> KeyableWindow {
         let hostingView = NSHostingView(
             rootView: rootView
         )
@@ -1244,7 +1267,8 @@ struct OverlayView: View {
 
                 if controller.showLockNow {
                     PillButton(
-                        title: "Lock screen",
+                        title: "Lock screen  ↩",
+                        accessibilityTitle: "Lock screen",
                         color: Palette.suiCyan,
                         action: { controller.onLockNow?() }
                     )
@@ -1322,6 +1346,7 @@ struct PillButton: View {
     }
 
     let title: String
+    var accessibilityTitle: String?
     let color: Color
     var size: Size = .regular
     let action: () -> Void
@@ -1346,6 +1371,7 @@ struct PillButton: View {
                 .shadow(color: color.opacity(glowPulse ? 0.50 : 0.25), radius: glowPulse ? 16 : 8, y: 2)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityTitle ?? title)
         .scaleEffect(isHovered ? 1.04 : 1.0)
         .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isHovered)
         .onHover { hovering in
@@ -2702,6 +2728,7 @@ class SoBreakController: NSObject {
 
         overlayController.onSnooze = { [weak self] in self?.snooze() }
         overlayController.onTakeBreak = { [weak self] in self?.takeBreak() }
+        overlayController.onLockNow = { [weak self] in self?.lockScreen() }
 
         overlayController.isCompact = false
         showDim(opacity: 0.4, blocking: true)
