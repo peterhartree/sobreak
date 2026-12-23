@@ -40,7 +40,8 @@ swiftc \
     -framework IOKit \
     -framework CoreAudio \
     -o "$MACOS/$APP_NAME" \
-    "$SCRIPT_DIR/Sources/SoBreak.swift"
+    "$SCRIPT_DIR/Sources/SoBreak.swift" \
+    "$SCRIPT_DIR/Sources/Doge.swift"
 
 # Copy Info.plist
 cp "$SCRIPT_DIR/Info.plist" "$CONTENTS/Info.plist"

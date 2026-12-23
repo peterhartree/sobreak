@@ -9,6 +9,7 @@ A menu bar break reminder for macOS. Nudges you to take a break after an hour of
 ## Features
 
 - **Hourly reminders** — after 60 minutes of screen time, a friendly doge appears suggesting a break
+- **28 doges** — fifteen of them hand-drawn animations, with a sleepy one after 10pm and a festive one in December. Nothing repeats until every doge in the mood has had a turn. Click the doge to pat it
 - **Snooze** — dismiss with a snooze that shortens each time: 10, 5, then 3 minutes, then 1 minute; messages escalate the longer you go
 - **Snoozing gets harder** — every snooze or extra minute counts towards the same total. The button's unlock countdown doubles each time (5, 10, 20, 40 seconds, up to 3 minutes), and from the fourth you also have to type a random code backwards, starting at 10 characters and growing to 20. Only a real break or an emergency pause resets it
 - **Grace period** — "Take a break" starts a 2-minute countdown to wrap up, then prompts you to lock your screen
@@ -64,7 +65,7 @@ The app resets its timer once your screen has been locked for a few minutes, so 
 ## Development
 
 - `./build.sh` — release build; `./build.sh --debug` — 5-second work timer and short caps for testing (Cmd+Option+D debug preview exists in debug builds only)
-- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit -framework CoreAudio Sources/SoBreak.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
+- Tests: `swift Tests/SoBreakTests.swift`, and `swiftc -D TESTING -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework Cocoa -framework SwiftUI -framework Combine -framework IOKit -framework CoreAudio Sources/SoBreak.swift Sources/Doge.swift Tests/SettingsBehaviorTests.swift -o /tmp/settings-tests && /tmp/settings-tests`
 
 ## Note
 

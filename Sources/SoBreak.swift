@@ -495,65 +495,6 @@ struct Palette {
     static let suiPurple = Color(red: 0.608, green: 0.427, blue: 0.843)
 }
 
-// MARK: - Messages
-
-struct Messages {
-    static let firstAlert = [
-        "much focus! break time?",
-        "wow, solid stretch. your eyes and brain would love a break.",
-        "very impressive streak. time to step away?",
-        "such dedication! how about a break?",
-        "you've been going strong. much work. break time?",
-    ]
-
-    /// Hour-specific variants — only valid when elapsed ≈ 60 min.
-    static let firstAlertHour = [
-        "much focus! you've been at it for an hour. break time?",
-        "wow, an hour already! your eyes and brain would love a break.",
-        "one hour of solid work. very impressive. time to step away?",
-        "such dedication! sixty minutes of focus. how about a break?",
-        "you've been going strong for an hour. much work. break time?",
-    ]
-
-    static func firstAlertPool(elapsedMinutes: Int) -> [String] {
-        if abs(elapsedMinutes - 60) <= 5 {
-            return firstAlert + firstAlertHour
-        }
-        return firstAlert
-    }
-
-    static let snoozeEscalation = [
-        "still going? very determined. break whenever you're ready, fren.",
-        "such snooze. your future self would appreciate a stretch.",
-        "quite the streak! but seriously, a short break works wonders.",
-        "many snooze. such stubborn. your chair is starting to worry.",
-        "very committed. wow. five minutes won't undo that.",
-    ]
-
-    static func snoozeEscalationFallback(snoozeCount: Int) -> String {
-        "doge has asked nicely \(snoozeCount) times now. please take break."
-    }
-
-    static let graceCountdown = "wrapping up..."
-    static let nagMessage = [
-        "still here? you said you'd take a break. such betrayal.",
-        "wow. much disappoint. doge has been very patient.",
-    ]
-    static let nagSubtle = "your break is waiting for you."
-
-    static let fiveMoreMinutesMessage = "one more minute..."
-    static let fiveMoreMinutesSubtitle = "then it's really break time, fren"
-
-    static let pomodoroStarted = [
-        "such focus. very productive. wow.",
-        "much ambition. let's go.",
-        "focus mode: activated. wow.",
-        "deep work time. very serious.",
-        "locked in. such determination.",
-        "go time. much energy.",
-    ]
-}
-
 // MARK: - Typing Challenge Words
 
 /// Word pool for the anti-impulse typing challenge that gates pausing the app
@@ -623,87 +564,6 @@ enum SnoozeFriction {
         input.lowercased() == String(code.reversed())
     }
 }
-
-// MARK: - Doge Images
-
-enum DogeImage: String, CaseIterable {
-    // Happy (snoozeCount=0)
-    case happy1Tea = "doge-happy-1-tea"
-    case happy2Wave = "doge-happy-2-wave"
-    case happy3Peek = "doge-happy-3-peek"
-    // Nudge (snoozeCount 1-2)
-    case nudge1Watch = "doge-nudge-1-watch"
-    case nudge2Sign = "doge-nudge-2-sign"
-    case nudge3Poke = "doge-nudge-3-poke"
-    // Sassy (snoozeCount 3+)
-    case sassy1Crossed = "doge-sassy-1-crossed"
-    case sassy2Facepalm = "doge-sassy-2-facepalm"
-    case sassy3Flopped = "doge-sassy-3-flopped"
-    // Stretch (grace countdown)
-    case stretch1Bow = "doge-stretch-1-bow"
-    // Focused (pomodoro toast)
-    case focused1Headband = "doge-focused-1-headband"
-    case focused2Flex = "doge-focused-2-flex"
-
-    /// Load the small (256px) transparent version for UI display.
-    /// Fallback chain: small → transparent → original.
-    var nsImage: NSImage? {
-        let candidates = [rawValue + "-small", rawValue + "-transparent", rawValue]
-        let bundle = Bundle.main
-        for name in candidates {
-            if let url = bundle.url(forResource: name, withExtension: "png", subdirectory: "images") {
-                return NSImage(contentsOf: url)
-            }
-        }
-        // Fallback: check relative to executable
-        let execURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        for name in candidates {
-            let url = execURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/images/\(name).png")
-            if let img = NSImage(contentsOf: url) { return img }
-        }
-        return nil
-    }
-
-    /// The entrance animation style for this doge image
-    enum EntranceAnimation {
-        case bounce    // happy
-        case slide     // nudge
-        case dramatic  // sassy/nag
-        case wiggle    // stretch
-    }
-
-    var entranceAnimation: EntranceAnimation {
-        switch self {
-        case .happy1Tea, .happy2Wave, .happy3Peek, .focused1Headband, .focused2Flex:
-            return .bounce
-        case .nudge1Watch, .nudge2Sign, .nudge3Poke:
-            return .slide
-        case .sassy1Crossed, .sassy2Facepalm, .sassy3Flopped:
-            return .dramatic
-        case .stretch1Bow:
-            return .wiggle
-        }
-    }
-
-    static let happyImages: [DogeImage] = [.happy1Tea, .happy2Wave, .happy3Peek]
-    static let nudgeImages: [DogeImage] = [.nudge1Watch, .nudge2Sign, .nudge3Poke]
-    static let sassyImages: [DogeImage] = [.sassy1Crossed, .sassy2Facepalm, .sassy3Flopped]
-    static let focusedImages: [DogeImage] = [.focused1Headband, .focused2Flex]
-    static let nagImages: [DogeImage] = [.sassy3Flopped, .sassy1Crossed]
-
-    /// Pick the right doge for the current situation
-    static func forAlert(snoozeCount: Int) -> DogeImage {
-        if snoozeCount == 0 { return happyImages.randomElement()! }
-        if snoozeCount <= 2 { return nudgeImages.randomElement()! }
-        return sassyImages.randomElement()!
-    }
-
-    static var forGrace: DogeImage { .stretch1Bow }
-    static var forNag: DogeImage { nagImages.randomElement()! }
-    static var forFocused: DogeImage { focusedImages.randomElement()! }
-}
-
-// MARK: - App State
 
 enum AppPhase {
     case idle
@@ -855,8 +715,9 @@ class OverlayWindowController: NSObject, ObservableObject {
     @Published var showFiveMore: Bool = false
     @Published var countdownText: String = ""
     @Published var showCountdown: Bool = false
-    @Published var dogeImage: NSImage?
-    @Published var dogeImageEnum: DogeImage = .happy1Tea
+    @Published private(set) var doge: DogeImage = .happy1Tea
+    @Published private(set) var dogeFrames: [NSImage] = []
+    @Published var showConfetti: Bool = false
     @Published var borderColor: Color = Palette.suiYellow
     @Published var backgroundTint: Color = Palette.suiPaper
     @Published var isCompact: Bool = false
@@ -874,8 +735,29 @@ class OverlayWindowController: NSObject, ObservableObject {
 
     enum Position { case center, top }
 
+    /// The windows are hidden and reused, so SwiftUI never sees them close.
+    /// Building the content afresh for each presentation replays the entrance
+    /// and stops every animation while nothing is on screen.
+    struct Presentation: Equatable {
+        let id = UUID()
+        let position: Position
+    }
+    @Published private(set) var presentation: Presentation?
+
+    #if TESTING
+    func setPresentationForTesting(_ position: Position?) {
+        presentation = position.map(Presentation.init)
+    }
+    #endif
+
+    func setDoge(_ doge: DogeImage) {
+        self.doge = doge
+        dogeFrames = doge.loadFrames()
+    }
+
     func show(playSound: Bool = true, position: Position = .center) {
         createWindowsIfNeeded()
+        presentation = Presentation(position: position)
 
         let activeScreen = activeScreenForMouse()
         let window = window(for: position)
@@ -887,6 +769,8 @@ class OverlayWindowController: NSObject, ObservableObject {
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // The window shadow follows the content, which is still springing in.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { window?.invalidateShadow() }
 
         #if DEBUG
         let pos = position
@@ -919,13 +803,15 @@ class OverlayWindowController: NSObject, ObservableObject {
     func dismiss() {
         centerWindow?.orderOut(nil)
         topWindow?.orderOut(nil)
+        presentation = nil
+        dogeFrames = []
     }
 
     private func createWindowsIfNeeded() {
         if centerWindow == nil {
             centerWindow = makeWindow(
                 size: Metrics.centerSize,
-                rootView: OverlayView(controller: self, layout: .center)
+                rootView: OverlayHostView(controller: self, layout: .center)
                     .frame(width: Metrics.centerSize.width, height: Metrics.centerSize.height)
             )
             centerWindow?.onReturn = { [weak self] in
@@ -937,7 +823,7 @@ class OverlayWindowController: NSObject, ObservableObject {
         if topWindow == nil {
             topWindow = makeWindow(
                 size: Metrics.topSize,
-                rootView: OverlayView(controller: self, layout: .top)
+                rootView: OverlayHostView(controller: self, layout: .top)
                     .frame(width: Metrics.topSize.width, height: Metrics.topSize.height, alignment: .top)
             )
         }
@@ -1020,98 +906,27 @@ class OverlayWindowController: NSObject, ObservableObject {
     }
 }
 
-// MARK: - Doge Entrance Animation View
-
-struct DogeEntranceView: View {
-    let image: NSImage
-    let animation: DogeImage.EntranceAnimation
-    let size: CGFloat
-
-    @State private var entered = false
-    @State private var floatOffset: CGFloat = 0
-
-    var body: some View {
-        // Outer wrapper: idle float
-        ZStack {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size)
-                .modifier(EntranceModifier(animation: animation, entered: entered))
-        }
-        .offset(y: floatOffset)
-        .onAppear {
-            // Trigger entrance
-            withAnimation(entranceSpring) {
-                entered = true
-            }
-            // Start idle float after entrance completes
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
-                    floatOffset = -4
-                }
-            }
-        }
-        .onDisappear {
-            entered = false
-            floatOffset = 0
-        }
-    }
-
-    private var entranceSpring: Animation {
-        switch animation {
-        case .bounce:
-            return .spring(response: 0.5, dampingFraction: 0.6)
-        case .slide:
-            return .spring(response: 0.5, dampingFraction: 0.7)
-        case .dramatic:
-            return .spring(response: 0.7, dampingFraction: 0.65)
-        case .wiggle:
-            return .spring(response: 0.5, dampingFraction: 0.6)
-        }
-    }
-}
-
-struct EntranceModifier: ViewModifier {
-    let animation: DogeImage.EntranceAnimation
-    let entered: Bool
-
-    func body(content: Content) -> some View {
-        switch animation {
-        case .bounce:
-            content
-                .offset(y: entered ? 0 : -30)
-                .scaleEffect(entered ? 1.0 : 0.8)
-                .opacity(entered ? 1 : 0)
-        case .slide:
-            content
-                .offset(x: entered ? 0 : 40)
-                .rotationEffect(.degrees(entered ? 0 : 8))
-                .opacity(entered ? 1 : 0)
-        case .dramatic:
-            content
-                .scaleEffect(entered ? 1.0 : 0.6)
-                .opacity(entered ? 1 : 0)
-        case .wiggle:
-            content
-                .offset(x: entered ? 0 : -20)
-                .rotationEffect(.degrees(entered ? 0 : -10))
-                .opacity(entered ? 1 : 0)
-        }
-    }
-}
-
 // MARK: - Overlay View (AI Wow styled)
 
-struct OverlayView: View {
-    enum Layout {
-        case center
-        case top
-    }
-
+struct OverlayHostView: View {
     @ObservedObject var controller: OverlayWindowController
-    let layout: Layout
+    let layout: OverlayWindowController.Position
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let presentation = controller.presentation, presentation.position == layout {
+            OverlayView(controller: controller, layout: layout)
+                .id("\(presentation.id) \(reduceMotion)")
+        } else {
+            Color.clear
+        }
+    }
+}
+
+struct OverlayView: View {
+    @ObservedObject var controller: OverlayWindowController
+    let layout: OverlayWindowController.Position
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
     var body: some View {
@@ -1128,12 +943,9 @@ struct OverlayView: View {
         .scaleEffect(appeared ? 1.0 : 0.92)
         .opacity(appeared ? 1.0 : 0)
         .onAppear {
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8)) {
                 appeared = true
             }
-        }
-        .onDisappear {
-            appeared = false
         }
     }
 
@@ -1151,14 +963,7 @@ struct OverlayView: View {
     // Two-column compact layout: doge on left, text+buttons on right
     private var compactContent: some View {
         HStack(spacing: 14) {
-            if let img = controller.dogeImage {
-                DogeEntranceView(
-                    image: img,
-                    animation: controller.dogeImageEnum.entranceAnimation,
-                    size: 72
-                )
-                .shadow(color: Palette.suiInk.opacity(0.08), radius: 4, y: 2)
-            }
+            DogeStageView(doge: controller.doge, frames: controller.dogeFrames, size: 82)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(controller.message)
@@ -1189,7 +994,12 @@ struct OverlayView: View {
         .padding(.trailing, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Palette.suiPaper)
+        .background {
+            ZStack {
+                Palette.suiPaper
+                if controller.showConfetti && !reduceMotion { ConfettiView() }
+            }
+        }
     }
 
     private var activeSnoozeCode: String? {
@@ -1203,13 +1013,12 @@ struct OverlayView: View {
         VStack(spacing: 0) {
             Spacer().frame(height: 24)
 
-            if let img = controller.dogeImage {
-                DogeEntranceView(
-                    image: img,
-                    animation: controller.dogeImageEnum.entranceAnimation,
-                    size: activeSnoozeCode == nil ? 180 : 120
-                )
-            }
+            DogeStageView(
+                doge: controller.doge,
+                frames: controller.dogeFrames,
+                size: activeSnoozeCode == nil ? 180 : 120,
+                showsMutterings: activeSnoozeCode == nil
+            )
 
             Spacer().frame(height: 14)
 
@@ -1243,14 +1052,17 @@ struct OverlayView: View {
             Spacer().frame(height: 22)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .background(
-            RadialGradient(
-                colors: [controller.backgroundTint, Palette.suiPaperDark],
-                center: .center,
-                startRadius: 20,
-                endRadius: 300
-            )
-        )
+        .background {
+            ZStack {
+                RadialGradient(
+                    colors: [controller.backgroundTint, Palette.suiPaperDark],
+                    center: .center,
+                    startRadius: 20,
+                    endRadius: 300
+                )
+                if controller.doge == .festive1Santa && !reduceMotion { SnowfallView() }
+            }
+        }
     }
 
     // Full-size buttons for center layout
@@ -1334,6 +1146,42 @@ struct OverlayView: View {
                 .opacity(controller.isFiveMoreEnabled ? 1 : 0.4)
             }
         }
+    }
+}
+
+// MARK: - Focus Toast
+
+struct FocusToastView: View {
+    let title: String
+    let pick: DogePicker.Pick
+    private let frames: [NSImage]
+
+    init(title: String, pick: DogePicker.Pick) {
+        self.title = title
+        self.pick = pick
+        frames = pick.doge.loadFrames()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            DogeStageView(doge: pick.doge, frames: frames, size: 64)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundColor(Palette.suiInk)
+                Text(pick.message)
+                    .font(.system(size: 12, weight: .regular, design: .rounded))
+                    .foregroundColor(Palette.suiGray)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(Palette.suiPaper)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Palette.suiCyan, lineWidth: 2)
+        )
     }
 }
 
@@ -1924,6 +1772,7 @@ class SoBreakController: NSObject {
     }
     /// The wrap-up countdown ran out during a call; the nag waits for the call to end.
     private var nagHeldForCall = false
+    private var dogePicker = DogePicker()
     private var dueAlertSnapshot: DueAlertSnapshot?
     private var workStartTime: Date?
     private var snoozeCount: Int = 0
@@ -2662,16 +2511,7 @@ class SoBreakController: NSObject {
 
         let elapsed = workStartTime.map { Int(Date().timeIntervalSince($0)) / 60 } ?? 0
 
-        let message: String
-        if snoozeCount == 0 {
-            message = Messages.firstAlertPool(elapsedMinutes: elapsed).randomElement()!
-        } else if snoozeCount <= Messages.snoozeEscalation.count {
-            message = Messages.snoozeEscalation[snoozeCount - 1]
-        } else {
-            message = Messages.snoozeEscalationFallback(snoozeCount: snoozeCount)
-        }
-
-        let doge = DogeImage.forAlert(snoozeCount: snoozeCount)
+        let pick = dogePicker.alert(snoozeCount: snoozeCount, elapsedMinutes: elapsed)
         let borderColor: Color
         let backgroundTint: Color
         if snoozeCount == 0 {
@@ -2689,11 +2529,11 @@ class SoBreakController: NSObject {
         let snapshot = DueAlertSnapshot(
             id: UUID(),
             snoozeCount: snoozeCount,
-            message: message,
+            message: pick.message,
             subtitle: snoozeCount > 0
                 ? "Snoozed \(snoozeCount) time\(snoozeCount == 1 ? "" : "s") · \(elapsed) min active"
                 : "\(elapsed) min of continuous work",
-            doge: doge,
+            doge: pick.doge,
             borderColor: borderColor,
             backgroundTint: backgroundTint,
             pendingSnoozeDuration: nextSnoozeSeconds,
@@ -2707,8 +2547,8 @@ class SoBreakController: NSObject {
     private func presentDueAlert(_ snapshot: DueAlertSnapshot, playSound: Bool) {
         phase = .alertShown
         snoozeCount = snapshot.snoozeCount
-        overlayController.dogeImageEnum = snapshot.doge
-        overlayController.dogeImage = snapshot.doge.nsImage
+        overlayController.setDoge(snapshot.doge)
+        overlayController.showConfetti = false
         overlayController.borderColor = snapshot.borderColor
         overlayController.backgroundTint = snapshot.backgroundTint
         overlayController.message = snapshot.message
@@ -2790,12 +2630,12 @@ class SoBreakController: NSObject {
         snoozeUnlockAt = nil
         mediaHoldoffEndedAt = nil
 
-        let dogeEnum = DogeImage.forGrace
-        overlayController.dogeImageEnum = dogeEnum
-        overlayController.dogeImage = dogeEnum.nsImage
+        let pick = dogePicker.grace()
+        overlayController.setDoge(pick.doge)
+        overlayController.showConfetti = true
         overlayController.borderColor = Palette.suiCyan
         overlayController.backgroundTint = Palette.suiPaper
-        overlayController.message = Messages.graceCountdown
+        overlayController.message = pick.message
         overlayController.subtitle = "lock your screen when you're ready"
         overlayController.showSnooze = false
         overlayController.showTakeBreak = false
@@ -2828,12 +2668,12 @@ class SoBreakController: NSObject {
         phase = .nagging
         mediaHoldoffEndedAt = nil
 
-        let dogeEnum = DogeImage.forNag
-        overlayController.dogeImageEnum = dogeEnum
-        overlayController.dogeImage = dogeEnum.nsImage
+        let pick = dogePicker.nag()
+        overlayController.setDoge(pick.doge)
+        overlayController.showConfetti = false
         overlayController.borderColor = Palette.suiPink
         overlayController.backgroundTint = Color(red: 1.0, green: 0.941, blue: 0.902) // warmest for nag
-        overlayController.message = Messages.nagMessage.randomElement()!
+        overlayController.message = pick.message
         overlayController.subtitle = Messages.nagSubtle
         overlayController.showSnooze = false
         overlayController.showTakeBreak = false
@@ -2871,12 +2711,12 @@ class SoBreakController: NSObject {
         graceStartTime = Date()
         graceDuration = settings.finalExtension
 
-        let dogeEnum = DogeImage.forGrace
-        overlayController.dogeImageEnum = dogeEnum
-        overlayController.dogeImage = dogeEnum.nsImage
+        let pick = dogePicker.extraTime(duration: settings.finalExtension)
+        overlayController.setDoge(pick.doge)
+        overlayController.showConfetti = false
         overlayController.borderColor = Palette.suiCyan
         overlayController.backgroundTint = Palette.suiPaper
-        overlayController.message = Messages.fiveMoreMinutesMessage
+        overlayController.message = pick.message
         overlayController.subtitle = Messages.fiveMoreMinutesSubtitle
         overlayController.showSnooze = false
         overlayController.showTakeBreak = false
@@ -3166,36 +3006,9 @@ class SoBreakController: NSObject {
     func showConfirmationToast(_ text: String) {
         confirmationWindow?.orderOut(nil)
 
-        let motivation = Messages.pomodoroStarted.randomElement()!
-        let dogeEnum = DogeImage.forFocused
-        let dogeImg = dogeEnum.nsImage
+        let pick = dogePicker.focus()
 
-        let toastView = HStack(spacing: 14) {
-            if let img = dogeImg {
-                DogeEntranceView(
-                    image: img,
-                    animation: dogeEnum.entranceAnimation,
-                    size: 48
-                )
-                .shadow(color: Palette.suiInk.opacity(0.08), radius: 4, y: 2)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(text)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundColor(Palette.suiInk)
-                Text(motivation)
-                    .font(.system(size: 12, weight: .regular, design: .rounded))
-                    .foregroundColor(Palette.suiGray)
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(Palette.suiPaper)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Palette.suiCyan, lineWidth: 2)
-        )
+        let toastView = FocusToastView(title: text, pick: pick)
 
         let size = NSSize(width: 300, height: 88)
         let hostingView = NSHostingView(rootView: toastView.frame(width: size.width, height: size.height))

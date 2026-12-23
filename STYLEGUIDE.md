@@ -90,11 +90,22 @@ A 4pt base with intentional rhythm — not uniform padding everywhere.
 
 ### Doge display
 
-The doge illustrations are transparent PNGs designed as bust/full-body characters. Display them at their natural proportions — never clip to a circle or constrain to a square frame.
+The doges are bust/full-body characters on transparent backgrounds: stills are 512px PNGs (`doge-<name>-small.png`), animations are 4 x 2 WebP sheets of eight 512px frames (`doge-<name>-sheet.webp`). Display them at their natural proportions — never clip to a circle.
 
-- **Center layout**: 120pt wide, aspect-fit, with a subtle drop shadow (`y: 4, radius: 8, opacity: 0.10`)
-- **Compact layout**: 64pt wide, aspect-fit, same shadow treatment
-- **Toast**: 56pt wide, aspect-fit
+- **Center layout**: 180pt, or 120pt while the snooze code is showing
+- **Compact layout**: 82pt
+- **Toast**: 64pt
+- **Ground shadow**: a soft ellipse under animated doges that stand on the ground; the stills have their own
+
+`DogeStageView` in `Sources/Doge.swift` owns all of this, plus the entrance, breathing and pats.
+
+**Mutterings**: up to three classic doge phrases ("such moves", "wow") pop in around the doge in the center layout, in Comic Sans MS 15pt bold, pink, cyan and purple. This is the one place the system font rule is broken, because the typeface is the joke. They are decorative, hidden from VoiceOver, and hidden while the snooze code is showing.
+
+### Adding a doge
+
+1. Generate a 2048 x 1024 sheet with the `make-image` skill (`edit`, transparent background), passing two images from `Resources/images/originals/` as character references. Ask for a strict 4 x 2 grid, one complete doge per cell, the same ground line, and a described pose for each frame.
+2. Save it as `<name>.png` in a folder and run `scripts/make-sheets.py <folder>`.
+3. Add a `DogeImage` case with its frame durations, captions, mutterings and mood pool. The tests check the artwork and pools.
 
 The warm cream background naturally complements the doge's colour palette (golden fur, pink cheeks). No backing shape needed.
 
@@ -135,6 +146,14 @@ Overlays appear with a gentle spring: scale from 0.92 to 1.0, opacity from 0 to 
 
 Pill buttons scale to 1.04x on hover with a spring (response: 0.3, damping: 0.6). Subtle but responsive.
 
+### Idle
+
+Animated doges play their frames at a hand-drawn pace, with longer holds on the expressive poses. Doges on the ground breathe (1.8% vertical stretch from the feet); airborne ones bob by 5pt.
+
+### Rewards
+
+Patting the doge (a click) gives a hop and a burst of hearts. Choosing "Take a break" gives one pop of confetti behind the compact text. Snoozing earns nothing.
+
 ### Countdown
 
 The countdown timer updates every second with no animation on the text change — the monospacedDigit modifier prevents layout jitter.
@@ -143,8 +162,8 @@ The countdown timer updates every second with no animation on the text change �
 
 1. Prefer `transform` and `opacity` — never animate layout properties directly.
 2. Use exponential easing (spring with moderate damping). No bounce or elastic.
-3. Respect `prefers-reduced-motion` if macOS provides it — degrade to instant transitions.
-4. One well-executed entrance is better than scattered micro-interactions.
+3. With Reduce Motion on, show each doge's poster frame and skip entrances, particles and pats.
+4. Nothing animates while no window is showing: `OverlayHostView` removes the content on dismiss.
 
 ## Menu bar states
 

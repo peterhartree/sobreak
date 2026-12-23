@@ -1,4 +1,4 @@
-import Foundation
+import Cocoa
 
 struct TestFailure: Error, CustomStringConvertible {
     let description: String
@@ -50,6 +50,10 @@ struct SettingsBehaviorTestRunner {
             ("snooze friction keeps escalating", testSnoozeFrictionEscalates),
             ("snooze code must be typed backwards", testSnoozeCodeTyping),
             ("challenge prompt draws distinct known words", testChallengePrompt),
+            ("rotation shows everything before repeating", testRotation),
+            ("every doge is drawn and in rotation", testDogeArtwork),
+            ("doges match the mood and the calendar", testDogePools),
+            ("messages fit and vary", testMessages),
         ]
 
         var passed = 0
@@ -339,5 +343,90 @@ struct SettingsBehaviorTestRunner {
             try expect(ChallengeWords.all.contains(word), "Word \(word) comes from the pool")
         }
         try expect(prompt.count >= 60, "Prompt is long enough to take real typing effort")
+    }
+
+    static func testRotation() throws {
+        var rotation = Rotation()
+        let pool = Array(1...6)
+        var last = 0
+        for _ in 0..<50 {
+            let round = pool.map { _ in rotation.draw("n", from: pool) }
+            try expectEqual(Set(round).count, pool.count, "A round shows each option once")
+            try expect(round[0] != last, "No repeat across rounds")
+            last = round.last!
+        }
+        try expectEqual(rotation.draw("one", from: ["a"]), "a", "Single-option pool")
+        try expectEqual(rotation.draw("one", from: ["a"]), "a", "Single-option pool repeats")
+    }
+
+    static func testDogeArtwork() throws {
+        let images = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/images")
+        let rotating = DogeImage.happyImages + DogeImage.nudgeImages + DogeImage.sassyImages
+            + DogeImage.stretchImages + DogeImage.focusedImages + [.night1Sleepy, .festive1Santa]
+        try expectEqual(Set(rotating), Set(DogeImage.allCases), "Every doge is in rotation")
+        for doge in DogeImage.allCases {
+            let name = doge.rawValue + (doge.isAnimated ? "-sheet.webp" : "-small.png")
+            guard let image = NSImage(contentsOf: images.appendingPathComponent(name))?
+                .cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                throw TestFailure(description: "\(name) is missing or unreadable")
+            }
+            try expectEqual(image.width, doge.isAnimated ? 2048 : 512, "\(name) width")
+            try expectEqual(image.height, doge.isAnimated ? 1024 : 512, "\(name) height")
+            if let durations = doge.frameDurations {
+                try expectEqual(durations.count, DogeImage.sheetColumns * DogeImage.sheetRows, "\(name) frame durations")
+                try expect(durations.allSatisfy { $0 >= 0.08 }, "\(name) never strobes")
+                try expect(durations.indices.contains(doge.posterFrame), "\(name) poster frame")
+            }
+        }
+    }
+
+    static func testDogePools() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ month: Int, _ hour: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: 10, hour: hour))!
+        }
+        func pool(_ snoozes: Int, _ month: Int, _ hour: Int) -> [DogeImage] {
+            DogeImage.alertPool(snoozeCount: snoozes, date: at(month, hour), calendar: calendar)
+        }
+        try expectEqual(pool(0, 6, 14), DogeImage.happyImages, "Ordinary afternoon")
+        try expect(pool(0, 12, 14).contains(.festive1Santa), "December is festive")
+        try expect(!pool(0, 1, 14).contains(.festive1Santa), "January is not")
+        try expect(pool(0, 6, 23).contains(.night1Sleepy) && pool(0, 6, 4).contains(.night1Sleepy), "Nights are sleepy")
+        try expect(!pool(0, 6, 5).contains(.night1Sleepy), "Mornings are not")
+        try expectEqual(pool(1, 12, 23), DogeImage.nudgeImages, "First snooze nudges")
+        try expectEqual(pool(2, 12, 23), DogeImage.nudgeImages, "Second snooze nudges")
+        try expectEqual(pool(3, 12, 23), DogeImage.sassyImages, "Third snooze gets sass")
+
+        var picker = DogePicker()
+        for snoozes in 0...12 {
+            for _ in 0..<40 {
+                let pick = picker.alert(snoozeCount: snoozes, elapsedMinutes: 60, date: at(12, 23), calendar: calendar)
+                try expect(DogeImage.alertPool(snoozeCount: snoozes, date: at(12, 23), calendar: calendar).contains(pick.doge), "Pick comes from the pool")
+                if pick.doge == .night1Sleepy {
+                    try expect(Messages.lateNight.contains(pick.message), "Sleepy doge talks about sleep")
+                }
+            }
+        }
+    }
+
+    static func testMessages() throws {
+        let centre = Messages.firstAlert + Messages.firstAlertHour + Messages.lateNight + Messages.festive
+            + Messages.snoozeEscalation.flatMap { $0 } + Messages.snoozeEscalationFallback(snoozeCount: 12)
+            + Messages.nagMessage + DogeImage.allCases.flatMap(\.captions)
+        try expectEqual(Set(centre).count, centre.count, "No duplicate messages")
+        for message in centre {
+            try expect(message.count <= 65, "Fits the centre window: \(message)")
+        }
+        for message in Messages.graceCountdown + Messages.fiveMoreMinutesMessage {
+            try expect(message.count <= 27, "Fits one compact line: \(message)")
+        }
+        for message in Messages.pomodoroStarted {
+            try expect(message.count <= 34, "Fits the toast: \(message)")
+        }
+        try expect(!Messages.firstAlertPool(elapsedMinutes: 25).contains { Messages.firstAlertHour.contains($0) }, "No hour lines after 25 minutes")
+        try expect(!Messages.extraTimePool(duration: 300).contains { $0.contains("minute") }, "Longer extensions don't claim one minute")
+        try expect(Messages.snoozePool(snoozeCount: 7).contains { $0.contains("7") }, "Late snoozes quote the count")
     }
 }
