@@ -8,6 +8,7 @@ model leaves in "transparent" areas, drops stray specks, makes white fur opaque
 and stands every doge on the same ground line.
 """
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -32,32 +33,41 @@ def clean(sheet: Image.Image) -> np.ndarray:
     return px
 
 
-def main(folder: Path) -> None:
+def convert(path: Path) -> str:
     out = Path(__file__).resolve().parent.parent / "Resources/images"
-    for path in sorted(folder.glob("*.png")):
-        sheet = Image.open(path)
-        assert sheet.size == (CELL * COLUMNS, CELL * ROWS), f"{path.name}: {sheet.size}"
-        px = clean(sheet)
-        solid = px[..., 3] > 128
-        rows = [np.flatnonzero(solid[r * CELL:(r + 1) * CELL].any(axis=1)) for r in range(ROWS)]
-        result = np.zeros_like(px)
-        for r in range(ROWS):
-            shift = 0 if path.stem in AIRBORNE else GROUND - int(rows[r].max())
-            for c in range(COLUMNS):
-                box = np.s_[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL]
-                cell = px[box]
-                edge = np.concatenate([cell[0], cell[-1], cell[:, 0], cell[:, -1]])[:, 3]
-                if edge.max() > 128:
-                    print(f"  warning: {path.stem} frame {r * COLUMNS + c + 1} touches its cell edge")
-                moved = np.zeros_like(cell)
-                if shift >= 0:
-                    moved[shift:] = cell[:CELL - shift]
-                else:
-                    moved[:shift] = cell[-shift:]
-                result[box] = moved
-        target = out / f"doge-{path.stem}-sheet.webp"
-        Image.fromarray(result.round().astype("uint8"), "RGBA").save(target, quality=90, method=6)
-        print(f"{target.name}  {target.stat().st_size // 1024} KB  feet at {[int(r.max()) for r in rows]}")
+    sheet = Image.open(path)
+    assert sheet.size == (CELL * COLUMNS, CELL * ROWS), f"{path.name}: {sheet.size}"
+    px = clean(sheet)
+    solid = px[..., 3] > 128
+    # The usual lowest pixel in each row, so one hop or puff of breath can't move the ground.
+    feet = [
+        int(np.median([
+            np.flatnonzero(solid[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL].any(axis=1)).max()
+            for c in range(COLUMNS)
+        ]))
+        for r in range(ROWS)
+    ]
+    result = np.zeros_like(px)
+    for r in range(ROWS):
+        shift = 0 if path.stem in AIRBORNE else GROUND - feet[r]
+        for c in range(COLUMNS):
+            box = np.s_[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL]
+            cell = px[box]
+            edge = np.concatenate([cell[0], cell[-1], cell[:, 0], cell[:, -1]])[:, 3]
+            if edge.max() > 128:
+                print(f"  warning: {path.stem} frame {r * COLUMNS + c + 1} touches its cell edge")
+            moved = np.zeros_like(cell)
+            if shift >= 0:
+                moved[shift:] = cell[:CELL - shift]
+            else:
+                moved[:shift] = cell[-shift:]
+            result[box] = moved
+    target = out / f"doge-{path.stem}-sheet.webp"
+    Image.fromarray(result.round().astype("uint8"), "RGBA").save(target, quality=90, method=6)
+    return (f"{target.name}  {target.stat().st_size // 1024} KB  feet at {feet}")
 
 
-main(Path(sys.argv[1]))
+if __name__ == "__main__":
+    with ProcessPoolExecutor(6) as pool:
+        for line in pool.map(convert, sorted(Path(sys.argv[1]).glob("*.png"))):
+            print(line)

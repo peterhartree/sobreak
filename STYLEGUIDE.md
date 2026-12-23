@@ -90,12 +90,12 @@ A 4pt base with intentional rhythm — not uniform padding everywhere.
 
 ### Doge display
 
-The doges are bust/full-body characters on transparent backgrounds: stills are 512px PNGs (`doge-<name>-small.png`), animations are 4 x 2 WebP sheets of eight 512px frames (`doge-<name>-sheet.webp`). Display them at their natural proportions — never clip to a circle.
+The doges are bust/full-body characters on transparent backgrounds, drawn as 4 x 2 WebP sheets of eight 512px frames (`doge-<name>-sheet.webp`). Display them at their natural proportions — never clip to a circle.
 
 - **Center layout**: 180pt, or 120pt while the snooze code is showing
 - **Compact layout**: 82pt
 - **Toast**: 64pt
-- **Ground shadow**: a soft ellipse under animated doges that stand on the ground; the stills have their own
+- **Ground shadow**: a soft ellipse under doges that stand on the ground; airborne ones have none
 
 `DogeStageView` in `Sources/Doge.swift` owns all of this, plus the entrance, breathing and pats.
 
@@ -103,7 +103,7 @@ The doges are bust/full-body characters on transparent backgrounds: stills are 5
 
 ### Adding a doge
 
-1. Generate a 2048 x 1024 sheet with the `make-image` skill (`edit`, transparent background), passing two images from `Resources/images/originals/` as character references. Ask for a strict 4 x 2 grid, one complete doge per cell, the same ground line, and a described pose for each frame.
+1. Generate a 2048 x 1024 sheet with the `make-image` skill (`edit`, transparent background), passing two images from `art/stills/originals/` as character references. Ask for a strict 4 x 2 grid, one complete doge per cell, the same ground line, and a described pose for each frame.
 2. Save it as `<name>.png` in a folder and run `scripts/make-sheets.py <folder>`.
 3. Add a `DogeImage` case with its frame durations, captions, mutterings and mood pool. The tests check the artwork and pools.
 
@@ -148,7 +148,7 @@ Pill buttons scale to 1.04x on hover with a spring (response: 0.3, damping: 0.6)
 
 ### Idle
 
-Animated doges play their frames at a hand-drawn pace, with longer holds on the expressive poses. Doges on the ground breathe (1.8% vertical stretch from the feet); airborne ones bob by 5pt.
+Doges play their frames at a hand-drawn pace, with longer holds on the expressive poses. Doges on the ground breathe (1.8% vertical stretch from the feet); airborne ones bob by 5pt.
 
 ### Rewards
 

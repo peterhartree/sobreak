@@ -3,13 +3,13 @@
 A menu bar break reminder for macOS. Nudges you to take a break after an hour of continuous work, with escalating persistence if you keep snoozing.
 
 <p align="center">
-  <img src="Resources/screenshot.jpg" alt="So Break break reminder dialog">
+  <img src="Resources/demo.webp" width="400" alt="So Break reminder: an animated doge holding a leash asks for a walk">
 </p>
 
 ## Features
 
 - **Hourly reminders** — after 60 minutes of screen time, a friendly doge appears suggesting a break
-- **28 doges** — fifteen of them hand-drawn animations, with a sleepy one after 10pm and a festive one in December. Nothing repeats until every doge in the mood has had a turn. Click the doge to pat it
+- **28 animated doges** — each a little eight-frame loop, with a sleepy one after 10pm and a festive one in December. Nothing repeats until every doge in the mood has had a turn. Click the doge to pat it
 - **Snooze** — dismiss with a snooze that shortens each time: 10, 5, then 3 minutes, then 1 minute; messages escalate the longer you go
 - **Snoozing gets harder** — every snooze or extra minute counts towards the same total. The button's unlock countdown doubles each time (5, 10, 20, 40 seconds, up to 3 minutes), and from the fourth you also have to type a random code backwards, starting at 10 characters and growing to 20. Only a real break or an emergency pause resets it
 - **Grace period** — "Take a break" starts a 2-minute countdown to wrap up, then prompts you to lock your screen

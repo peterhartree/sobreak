@@ -366,14 +366,15 @@ struct SettingsBehaviorTestRunner {
             + DogeImage.stretchImages + DogeImage.focusedImages + [.night1Sleepy, .festive1Santa]
         try expectEqual(Set(rotating), Set(DogeImage.allCases), "Every doge is in rotation")
         for doge in DogeImage.allCases {
-            let name = doge.rawValue + (doge.isAnimated ? "-sheet.webp" : "-small.png")
+            let name = doge.rawValue + "-sheet.webp"
             guard let image = NSImage(contentsOf: images.appendingPathComponent(name))?
                 .cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 throw TestFailure(description: "\(name) is missing or unreadable")
             }
-            try expectEqual(image.width, doge.isAnimated ? 2048 : 512, "\(name) width")
-            try expectEqual(image.height, doge.isAnimated ? 1024 : 512, "\(name) height")
-            if let durations = doge.frameDurations {
+            try expectEqual(image.width, 2048, "\(name) width")
+            try expectEqual(image.height, 1024, "\(name) height")
+            do {
+                let durations = doge.frameDurations
                 try expectEqual(durations.count, DogeImage.sheetColumns * DogeImage.sheetRows, "\(name) frame durations")
                 try expect(durations.allSatisfy { $0 >= 0.08 }, "\(name) never strobes")
                 try expect(durations.indices.contains(doge.posterFrame), "\(name) poster frame")

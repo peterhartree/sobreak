@@ -205,10 +205,22 @@ enum DogeImage: String, CaseIterable {
     case night1Sleepy = "doge-night-1-sleepy"
     case festive1Santa = "doge-festive-1-santa"
 
-    /// Seconds each frame is held, for doges drawn as an animation.
-    /// `nil` means a single still illustration.
-    var frameDurations: [Double]? {
+    /// Seconds each of the eight frames is held.
+    var frameDurations: [Double] {
         switch self {
+        case .happy1Tea: return [0.6, 0.6, 0.2, 0.5, 0.9, 0.7, 1.0, 0.7]
+        case .happy2Wave: return Array(repeating: 0.15, count: 8)
+        case .happy3Peek: return [0.6, 0.35, 0.6, 0.6, 0.2, 1.2, 0.35, 0.25]
+        case .nudge1Watch: return [0.35, 0.2, 0.35, 0.2, 0.5, 0.7, 0.2, 0.2]
+        case .nudge2Sign: return [0.18, 0.2, 0.45, 0.2, 0.18, 0.2, 0.45, 0.2]
+        case .nudge3Poke: return [0.6, 0.12, 0.25, 0.12, 0.25, 0.4, 1.2, 0.3]
+        case .sassy1Crossed: return [0.35, 0.2, 0.35, 0.3, 0.7, 0.3, 0.7, 0.2]
+        case .sassy2Facepalm: return [0.8, 0.18, 0.7, 0.5, 0.9, 0.3, 0.3, 0.7]
+        case .sassy3Flopped: return [1.0, 0.6, 0.6, 1.0, 0.25, 0.4, 0.35, 0.7]
+        case .stretch1Bow: return [0.5, 0.2, 0.5, 0.9, 0.2, 0.2, 0.4, 0.4]
+        case .stretch2Yoga: return [1.0, 0.25, 0.3, 0.18, 0.35, 0.25, 0.4, 1.0]
+        case .focused1Headband: return [0.25, 0.14, 0.22, 0.12, 0.14, 0.22, 0.14, 0.4]
+        case .focused2Flex: return [0.25, 0.14, 0.25, 0.4, 0.35, 0.35, 0.4, 0.3]
         case .happy4Dance: return Array(repeating: 0.21, count: 8)
         case .happy5Balloon: return [0.22, 0.24, 0.34, 0.24, 0.22, 0.24, 0.34, 0.24]
         case .happy6Bubbles: return [0.7, 0.35, 0.3, 0.3, 0.55, 0.8, 0.3, 1.0]
@@ -224,16 +236,14 @@ enum DogeImage: String, CaseIterable {
         case .focused4Rocket: return Array(repeating: 0.11, count: 8)
         case .night1Sleepy: return [0.8, 0.5, 0.5, 0.8, 0.6, 0.9, 0.6, 1.0]
         case .festive1Santa: return [0.2, 0.12, 0.2, 0.14, 0.2, 0.12, 0.2, 0.14]
-        default: return nil
         }
     }
-
-    var isAnimated: Bool { frameDurations != nil }
 
     /// The frame shown alone when Reduce Motion is on.
     var posterFrame: Int {
         switch self {
-        case .happy6Bubbles, .night1Sleepy: return 5
+        case .happy6Bubbles, .night1Sleepy, .happy3Peek: return 5
+        case .sassy2Facepalm, .stretch1Bow, .focused1Headband, .focused2Flex, .nudge2Sign: return 2
         case .sassy4SideEye: return 4
         case .stretch3Reach, .nudge6Megaphone: return 3
         case .nudge5Leash: return 2
@@ -247,10 +257,8 @@ enum DogeImage: String, CaseIterable {
     static let sheetColumns = 4
     static let sheetRows = 2
 
-    /// Every frame of the illustration: one for a still, eight for an animation.
     func loadFrames() -> [NSImage] {
-        guard isAnimated else { return Self.load(rawValue + "-small", "png").map { [$0] } ?? [] }
-        guard let sheet = Self.load(rawValue + "-sheet", "webp")?
+        guard let sheet = Self.load(rawValue + "-sheet")?
             .cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
         let width = sheet.width / Self.sheetColumns
         let height = sheet.height / Self.sheetRows
@@ -265,13 +273,13 @@ enum DogeImage: String, CaseIterable {
         }
     }
 
-    private static func load(_ name: String, _ type: String) -> NSImage? {
-        if let url = Bundle.main.url(forResource: name, withExtension: type, subdirectory: "images") {
+    private static func load(_ name: String) -> NSImage? {
+        if let url = Bundle.main.url(forResource: name, withExtension: "webp", subdirectory: "images") {
             return NSImage(contentsOf: url)
         }
         // Fallback: check relative to executable
         let contents = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent()
-        return NSImage(contentsOf: contents.appendingPathComponent("Resources/images/\(name).\(type)"))
+        return NSImage(contentsOf: contents.appendingPathComponent("Resources/images/\(name).webp"))
     }
 
     /// The entrance animation style for this doge image
@@ -299,12 +307,20 @@ enum DogeImage: String, CaseIterable {
     var captions: [String] {
         switch self {
         case .happy1Tea: return ["kettle's on. very tea. such break."]
+        case .happy2Wave: return ["hello! doge is here about the break."]
+        case .happy3Peek: return ["psst. is now a good time? it is break time."]
         case .happy4Dance: return ["the break dance. get it. wow."]
         case .happy5Balloon: return ["up, up and away from the desk."]
         case .happy6Bubbles: return ["pop! that was the sound of your break starting."]
+        case .nudge1Watch: return ["doge checked the watch. twice. it says break."]
+        case .nudge2Sign: return ["please see sign."]
+        case .nudge3Poke: return ["tap tap. hello in there? it is doge."]
         case .nudge4Bell: return ["ding ding. round over. return to your corner."]
         case .nudge5Leash: return ["walkies? doge brought the leash and everything."]
         case .nudge6Megaphone: return ["BORK. this is a public service announcement."]
+        case .sassy1Crossed: return ["doge will wait. doge has nowhere else to be."]
+        case .sassy2Facepalm: return ["doge is not mad. just very disappoint."]
+        case .sassy3Flopped: return ["doge cannot go on. please go outside for both of us."]
         case .sassy4SideEye: return ["hmm. \"just finishing something\". hmm."]
         case .sassy5Tantrum: return ["no more snooze! doge wants break NOW!"]
         case .sassy6Melt: return ["doge has waited so long that doge is now liquid."]
@@ -320,18 +336,21 @@ enum DogeImage: String, CaseIterable {
         case .happy5Balloon: return ["so float", "very up", "wow"]
         case .happy6Bubbles: return ["many bubble", "such pop", "wow"]
         case .nudge1Watch: return ["so o'clock", "very tick", "wow"]
+        case .happy2Wave: return ["hi", "such hello", "wow"]
+        case .happy3Peek: return ["psst", "so sneak", "wow"]
+        case .nudge2Sign: return ["pls read", "such sign", "wow"]
+        case .nudge3Poke: return ["tap tap", "so poke", "hello?"]
         case .nudge4Bell: return ["ding", "very ding", "wow"]
         case .nudge5Leash: return ["walk?", "much walk?", "pls"]
         case .nudge6Megaphone: return ["BORK", "so loud", "wow"]
+        case .sassy1Crossed: return ["hmph", "such wait", "very tap"]
+        case .sassy2Facepalm: return ["why", "much sigh", "so snooze"]
         case .sassy4SideEye: return ["such later", "hmm", "very sip"]
         case .sassy5Tantrum: return ["no", "NO", "much no"]
         case .sassy6Melt: return ["so liquid", "help", "very puddle"]
         case .sassy3Flopped: return ["so flop", "very floor", "sigh"]
         case .night1Sleepy: return ["so sleep", "very yawn", "much bed"]
         case .festive1Santa: return ["much merry", "so jolly", "ho ho wow"]
-        case _ where Self.happyImages.contains(self): return ["much rest", "so break", "wow"]
-        case _ where Self.nudgeImages.contains(self): return ["psst", "much stretch", "wow"]
-        case _ where Self.sassyImages.contains(self): return ["such snooze", "much chair", "hmm"]
         default: return []
         }
     }
@@ -438,7 +457,7 @@ struct DogeStageView: View {
 
     var body: some View {
         ZStack {
-            if doge.isAnimated && !doge.isAirborne {
+            if !doge.isAirborne {
                 Ellipse()
                     .fill(Palette.suiInk.opacity(0.13))
                     .frame(width: size * 0.46 * (1 - hop * 0.25), height: size * 0.055)
@@ -511,7 +530,7 @@ struct DogeStageView: View {
     }
 }
 
-/// Plays the frames of an animated doge, or shows a still one.
+/// Plays the frames of a doge, or shows its poster frame with Reduce Motion on.
 struct DogeSpriteView: View {
     let doge: DogeImage
     let frames: [NSImage]
@@ -527,7 +546,8 @@ struct DogeSpriteView: View {
                 .aspectRatio(contentMode: .fit)
                 .task(id: doge) {
                     frame = 0
-                    guard !reduceMotion, frames.count > 1, let durations = doge.frameDurations else { return }
+                    let durations = doge.frameDurations
+                    guard !reduceMotion, frames.count > 1 else { return }
                     while !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: UInt64(durations[frame % durations.count] * 1_000_000_000))
                         if Task.isCancelled { return }
